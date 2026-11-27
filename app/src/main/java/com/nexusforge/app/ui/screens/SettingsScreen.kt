@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Security
@@ -34,7 +37,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +68,7 @@ import com.nexusforge.app.data.ThemeMode
 import com.nexusforge.app.ui.theme.ErrorRed
 import com.nexusforge.app.ui.theme.MonoFamily
 import com.nexusforge.app.ui.theme.SuccessGreen
+import kotlin.math.abs
 
 @Composable
 fun SettingsScreen(
@@ -88,25 +92,90 @@ fun SettingsScreen(
     var temperature by remember(settings.temperature) { mutableStateOf(settings.temperature) }
     var maxTokens by remember(settings.maxOutputTokens) { mutableStateOf(settings.maxOutputTokens.toString()) }
 
+    val activeProfile = remember(providerProfiles, activeProviderProfileId) {
+        providerProfiles.find { it.id == activeProviderProfileId }
+    }
+    val isProviderReady = activeProfile != null &&
+        (activeProfile.apiKey.isNotBlank() || SettingsStore.isKeylessLocal(activeProfile.baseUrl))
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Quick Environment Overview Header
         item {
-            SettingsSectionCard(
-                icon = Icons.Default.Palette,
-                title = "Appearance",
-                subtitle = "Choose your interface theme"
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier.fillMaxWidth().testTag("settings_overview_card")
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeChoiceChip("System", settings.themeMode == ThemeMode.SYSTEM) { onSetThemeMode(ThemeMode.SYSTEM) }
-                    ThemeChoiceChip("Light", settings.themeMode == ThemeMode.LIGHT) { onSetThemeMode(ThemeMode.LIGHT) }
-                    ThemeChoiceChip("Dark", settings.themeMode == ThemeMode.DARK) { onSetThemeMode(ThemeMode.DARK) }
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OverviewStatusTile(
+                        title = "Project",
+                        value = activeProject?.name ?: "None",
+                        dotColor = if (activeProject != null) MaterialTheme.colorScheme.primary else ErrorRed,
+                        modifier = Modifier.weight(1f).clickable(onClick = onOpenProjectPicker)
+                    )
+                    OverviewStatusTile(
+                        title = "AI Engine",
+                        value = activeProfile?.model ?: "Not configured",
+                        dotColor = if (isProviderReady) SuccessGreen else ErrorRed,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
 
+        // Appearance segmented pill selector
+        item {
+            SettingsSectionCard(
+                icon = Icons.Default.Palette,
+                title = "Appearance",
+                subtitle = "Theme preference across Chat, Workspace, and Organizer"
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ThemeSegmentButton(
+                            label = "System",
+                            icon = Icons.Default.BrightnessAuto,
+                            selected = settings.themeMode == ThemeMode.SYSTEM,
+                            onClick = { onSetThemeMode(ThemeMode.SYSTEM) },
+                            modifier = Modifier.weight(1f).testTag("theme_system")
+                        )
+                        ThemeSegmentButton(
+                            label = "Light",
+                            icon = Icons.Default.LightMode,
+                            selected = settings.themeMode == ThemeMode.LIGHT,
+                            onClick = { onSetThemeMode(ThemeMode.LIGHT) },
+                            modifier = Modifier.weight(1f).testTag("theme_light")
+                        )
+                        ThemeSegmentButton(
+                            label = "Dark",
+                            icon = Icons.Default.DarkMode,
+                            selected = settings.themeMode == ThemeMode.DARK,
+                            onClick = { onSetThemeMode(ThemeMode.DARK) },
+                            modifier = Modifier.weight(1f).testTag("theme_dark")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Project
         item {
             SettingsSectionCard(
                 icon = Icons.Default.FolderOpen,
@@ -114,7 +183,7 @@ fun SettingsScreen(
                 subtitle = "Target workspace for Chat and Organizer"
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
                     modifier = Modifier
@@ -127,11 +196,17 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = if (activeProject?.source is ProjectSource.AttachedFolder) Icons.Default.FolderOpen else Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (activeProject?.source is ProjectSource.AttachedFolder) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(7.dp).size(18.dp)
+                            )
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = activeProject?.name ?: "No project selected",
@@ -144,7 +219,7 @@ fun SettingsScreen(
                                 text = when (activeProject?.source) {
                                     is ProjectSource.AttachedFolder -> "Attached device folder"
                                     is ProjectSource.Sandbox -> "Private app sandbox"
-                                    else -> "Tap to choose a project"
+                                    else -> "Tap to choose or create a project"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -160,6 +235,7 @@ fun SettingsScreen(
             }
         }
 
+        // AI Providers
         item {
             SettingsSectionCard(
                 icon = Icons.Default.Bolt,
@@ -180,7 +256,7 @@ fun SettingsScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onAddProvider)
@@ -204,61 +280,38 @@ fun SettingsScreen(
             }
         }
 
+        // Agent Capabilities
         item {
             SettingsSectionCard(
                 icon = Icons.Default.Security,
                 title = "Agent Capabilities",
                 subtitle = "Control what tools the coding agent can invoke"
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("File read / write", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Turn off to make the agent chat-only without modifying files.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = filesEnabled,
-                            onCheckedChange = { filesEnabled = it; onSaveCapabilities(it, zipEnabled) }
-                        )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("ZIP archive export", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Allow the agent to package and export project archives.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = zipEnabled,
-                            onCheckedChange = { zipEnabled = it; onSaveCapabilities(filesEnabled, it) }
-                        )
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CapabilityToggleTile(
+                        title = "File read / write",
+                        description = "Turn off to make the agent chat-only without modifying files.",
+                        checked = filesEnabled,
+                        onCheckedChange = { filesEnabled = it; onSaveCapabilities(it, zipEnabled) }
+                    )
+                    CapabilityToggleTile(
+                        title = "ZIP archive export",
+                        description = "Allow the agent to package and export project archives.",
+                        checked = zipEnabled,
+                        onCheckedChange = { zipEnabled = it; onSaveCapabilities(filesEnabled, it) }
+                    )
                 }
             }
         }
 
+        // Generation Tuning
         item {
             SettingsSectionCard(
                 icon = Icons.Default.Tune,
                 title = "Generation Tuning",
-                subtitle = "Default sampling parameters for responses"
+                subtitle = "Sampling presets and token output limits"
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -277,22 +330,42 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TempPresetChip("Precise", 0.0f, temperature) {
+                            temperature = 0.0f
+                            onSaveGeneration(0.0f, maxTokens.toIntOrNull() ?: 8192)
+                        }
+                        TempPresetChip("Balanced", 0.2f, temperature) {
+                            temperature = 0.2f
+                            onSaveGeneration(0.2f, maxTokens.toIntOrNull() ?: 8192)
+                        }
+                        TempPresetChip("Creative", 0.7f, temperature) {
+                            temperature = 0.7f
+                            onSaveGeneration(0.7f, maxTokens.toIntOrNull() ?: 8192)
+                        }
+                    }
+
                     Slider(
                         value = temperature,
                         onValueChange = { temperature = it },
                         valueRange = 0f..1f,
                         onValueChangeFinished = { onSaveGeneration(temperature, maxTokens.toIntOrNull() ?: 8192) }
                     )
+
                     OutlinedTextField(
                         value = maxTokens,
                         onValueChange = { maxTokens = it.filter(Char::isDigit) },
                         label = { Text("Max output tokens") },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
                     Button(
                         onClick = { onSaveGeneration(temperature, maxTokens.toIntOrNull() ?: 8192) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
@@ -302,6 +375,131 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun OverviewStatusTile(
+    title: String,
+    value: String,
+    dotColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Surface(color = dotColor, shape = CircleShape, modifier = Modifier.size(7.dp)) {}
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeSegmentButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+        shape = RoundedCornerShape(9.dp),
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun CapabilityToggleTile(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}
+
+@Composable
+private fun TempPresetChip(
+    label: String,
+    preset: Float,
+    current: Float,
+    onClick: () -> Unit
+) {
+    val selected = abs(current - preset) < 0.04f
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text("$label (${"%.1f".format(preset)})", style = MaterialTheme.typography.labelSmall) },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            selectedLabelColor = MaterialTheme.colorScheme.primary
+        )
+    )
 }
 
 @Composable
@@ -427,17 +625,4 @@ private fun ProviderSettingsRow(
             }
         }
     }
-}
-
-@Composable
-private fun ThemeChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-            selectedLabelColor = MaterialTheme.colorScheme.primary
-        )
-    )
 }

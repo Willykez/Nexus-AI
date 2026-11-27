@@ -71,9 +71,11 @@ import com.nexusforge.app.data.FileNode
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProjectSource
 import com.nexusforge.app.data.WorkspaceStats
+import com.nexusforge.app.data.workspace.ProjectTemplate
 import com.nexusforge.app.data.workspace.ProjectType
 import com.nexusforge.app.ui.components.CodeViewerDialog
 import com.nexusforge.app.ui.components.CodeViewerPayload
+import com.nexusforge.app.ui.components.NewProjectDialog
 import com.nexusforge.app.ui.components.ProjectTypeIconBadge
 import com.nexusforge.app.ui.components.ProjectTypePill
 import com.nexusforge.app.ui.theme.AccentAmber
@@ -105,7 +107,7 @@ fun WorkspaceScreen(
     onNavigateFolder: (String) -> Unit,
     onExitProject: () -> Unit,
     onActivateProject: (Project) -> Unit,
-    onCreateSandboxProject: (String) -> Unit,
+    onCreateSandboxProject: (String, ProjectTemplate) -> Unit,
     onAttachFolder: () -> Unit,
     onRenameProject: (Project, String) -> Unit,
     onDeleteProject: (Project) -> Unit,
@@ -121,7 +123,6 @@ fun WorkspaceScreen(
     var projectSearch by remember { mutableStateOf("") }
     var fileSearch by remember { mutableStateOf("") }
     var showCreateProjectDialog by remember { mutableStateOf(false) }
-    var newProjectName by remember { mutableStateOf("") }
     var renameProjectTarget by remember { mutableStateOf<Project?>(null) }
     var renameProjectText by remember { mutableStateOf("") }
     var deleteProjectTarget by remember { mutableStateOf<Project?>(null) }
@@ -291,31 +292,13 @@ fun WorkspaceScreen(
         )
     }
 
-    // Create sandbox project dialog
+    // Create sandbox project dialog with template selector
     if (showCreateProjectDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateProjectDialog = false },
-            title = { Text("New project folder") },
-            text = {
-                OutlinedTextField(
-                    value = newProjectName,
-                    onValueChange = { newProjectName = it },
-                    placeholder = { Text("e.g. weather-app") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onCreateSandboxProject(newProjectName.ifBlank { "New sandbox" })
-                        newProjectName = ""
-                        showCreateProjectDialog = false
-                    }
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateProjectDialog = false }) { Text("Cancel") }
+        NewProjectDialog(
+            onDismiss = { showCreateProjectDialog = false },
+            onCreate = { name, template ->
+                onCreateSandboxProject(name, template)
+                showCreateProjectDialog = false
             }
         )
     }

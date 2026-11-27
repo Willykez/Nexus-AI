@@ -21,6 +21,21 @@ data class LanguageBreakdown(
     val colorHex: Long
 )
 
+enum class IssueSeverity(val label: String) {
+    HIGH("High"),
+    MEDIUM("Medium"),
+    LOW("Low")
+}
+
+data class StructuralIssue(
+    val id: String,
+    val title: String,
+    val description: String,
+    val affectedPaths: List<String>,
+    val suggestedPlan: String,
+    val severity: IssueSeverity
+)
+
 data class ProjectHealthSummary(
     val projectType: ProjectType,
     val totalFiles: Int,
@@ -33,7 +48,8 @@ data class ProjectHealthSummary(
     val avgLinesPerFile: Int,
     val healthStatus: String,
     val healthScore: Int,
-    val languages: List<LanguageBreakdown>
+    val languages: List<LanguageBreakdown>,
+    val structuralIssues: List<StructuralIssue> = emptyList()
 )
 
 object ProjectHealthAnalyzer {
@@ -160,12 +176,45 @@ object ProjectHealthAnalyzer {
             var rootLooseFiles = 0
             var detectedCompose = false
 
+            val largeFileInfos = mutableListOf<Pair<String, Int>>()
+            val rootSourcePaths = mutableListOf<String>()
+            val emptyOrScratchPaths = mutableListOf<String>()
+            val codeFilePaths = mutableListOf<String>()
+            val pascalOrSnakeMismatch = mutableListOf<String>()
+            val byBaseName = mutableMapOf<String, MutableList<String>>()
+
             val langFileCounts = linkedMapOf<String, Int>()
             val langLineCounts = linkedMapOf<String, Int>()
 
+            val rootConfigWhitelist = setOf(
+                "readme.md", "package.json", "requirements.txt", "build.gradle.kts",
+                "build.gradle", "settings.gradle.kts", "settings.gradle", "gradle.properties",
+                ".gitignore", "index.html", "tsconfig.json", "pyproject.toml"
+            )
+
             for (file in files.take(MAX_FILES_TO_ANALYZE)) {
-                if (!file.path.contains('/')) rootLooseFiles++
+                val lowerName = file.name.lowercase()
                 val ext = file.name.substringAfterLast('.', "").lowercase()
+                if (!file.path.contains('/') && lowerName !in rootConfigWhitelist) {
+                    rootLooseFiles++
+                    rootSourcePaths.add(file.path)
+                }
+                if (file.sizeBytes == 0L ||
+                    lowerName.contains("copy") ||
+                    lowerName.contains("backup") ||
+                    lowerName.endsWith(".bak") ||
+                    lowerName.endsWith(".tmp")
+                ) {
+                    emptyOrScratchPaths.add(file.path)
+                }
+                if (ext in CODE_DECLARATION_EXTENSIONS) {
+                    codeFilePaths.add(file.path)
+                    byBaseName.getOrPut(lowerName) { mutableListOf() }.add(file.path)
+                    if (ext in setOf("kt", "java") && file.name.firstOrNull()?.isLowerCase() == true) {
+                        pascalOrSnakeMismatch.add(file.path)
+                    }
+                }
+
                 val bucket = languageBucketFor(ext, file.name)
                 langFileCounts[bucket] = (langFileCounts[bucket] ?: 0) + 1
 
@@ -177,6 +226,7 @@ object ProjectHealthAnalyzer {
                         langLineCounts[bucket] = (langLineCounts[bucket] ?: 0) + lines
                         if (lines > LARGE_FILE_LINE_THRESHOLD) {
                             largeFiles++
+                            largeFileInfos.add(file.path to lines)
                         }
                         if (ext in CODE_DECLARATION_EXTENSIONS) {
                             classCount += CLASS_REGEX.findAll(content).count()
@@ -196,12 +246,88 @@ object ProjectHealthAnalyzer {
                 baseType
             }
 
+            val issues = buildList {
+                if (largeFileInfos.isNotEmpty()) {
+                    val sorted = largeFileInfos.sortedByDescending { it.second }
+                    val summaryList = sorted.take(3).joinToString(", ") { "${it.first.substringAfterLast('/')} (${it.second} ln)" }
+                    add(
+                        StructuralIssue(
+                            id = "split_large_files",
+                            title = "Split oversized ${if (sorted.size == 1) "file" else "files"}",
+                            description = "${sorted.size} ${if (sorted.size == 1) "file exceeds" else "files exceed"} $LARGE_FILE_LINE_THRESHOLD lines: $summaryList.",
+                            affectedPaths = sorted.map { it.first },
+                            suggestedPlan = "Split large monolithic files into smaller, single-responsibility modules and update imports.",
+                            severity = if (sorted.any { it.second > 400 } || sorted.size >= 2) IssueSeverity.HIGH else IssueSeverity.MEDIUM
+                        )
+                    )
+                }
+
+                if (rootSourcePaths.size >= 3) {
+                    add(
+                        StructuralIssue(
+                            id = "organize_root_files",
+                            title = "Organize loose root files",
+                            description = "${rootSourcePaths.size} source files are sitting directly at the project root without subfolders.",
+                            affectedPaths = rootSourcePaths,
+                            suggestedPlan = "Move loose root files into structured subdirectories (e.g. ui/, data/, models/, utils/ or scripts/, styles/).",
+                            severity = if (rootSourcePaths.size >= 5) IssueSeverity.HIGH else IssueSeverity.MEDIUM
+                        )
+                    )
+                }
+
+                val layerKeywords = setOf("ui", "data", "model", "models", "domain", "screens", "components", "utils", "scripts", "styles", "tests", "lib")
+                val hasLayerFolders = codeFilePaths.any { path ->
+                    path.lowercase().split('/').dropLast(1).any { it in layerKeywords }
+                }
+                if (codeFilePaths.size >= 5 && !hasLayerFolders) {
+                    add(
+                        StructuralIssue(
+                            id = "group_by_layer",
+                            title = "Introduce clear layer folders",
+                            description = "${codeFilePaths.size} source files lack clear separation between UI, data, models, and utilities.",
+                            affectedPaths = codeFilePaths.take(12),
+                            suggestedPlan = "Group files by responsibility or feature into clean directories and adjust package/import references.",
+                            severity = IssueSeverity.MEDIUM
+                        )
+                    )
+                }
+
+                val duplicatePaths = byBaseName.values.filter { it.size > 1 }.flatten()
+                val cleanupPaths = (emptyOrScratchPaths + duplicatePaths).distinct()
+                if (cleanupPaths.isNotEmpty()) {
+                    add(
+                        StructuralIssue(
+                            id = "clean_empty_or_duplicates",
+                            title = "Clean empty or duplicate files",
+                            description = "Found ${cleanupPaths.size} empty, scratch, or duplicate-named ${if (cleanupPaths.size == 1) "file" else "files"}.",
+                            affectedPaths = cleanupPaths,
+                            suggestedPlan = "Remove dead/empty scratch files or consolidate duplicate modules into one canonical file.",
+                            severity = if (duplicatePaths.isNotEmpty()) IssueSeverity.MEDIUM else IssueSeverity.LOW
+                        )
+                    )
+                }
+
+                if (pascalOrSnakeMismatch.isNotEmpty()) {
+                    add(
+                        StructuralIssue(
+                            id = "standardize_naming",
+                            title = "Standardize source file naming",
+                            description = "${pascalOrSnakeMismatch.size} Kotlin/Java ${if (pascalOrSnakeMismatch.size == 1) "file uses" else "files use"} lowercase filenames instead of PascalCase.",
+                            affectedPaths = pascalOrSnakeMismatch,
+                            suggestedPlan = "Rename source files to match standard PascalCase conventions and update any affected references.",
+                            severity = IssueSeverity.LOW
+                        )
+                    )
+                }
+            }
+
             val avgLines = if (files.isNotEmpty() && totalLines > 0) totalLines / files.size else 0
             var score = 100
             score -= (largeFiles * 14).coerceAtMost(42)
             if (avgLines > 220) score -= 12
             if (files.size >= 8 && folders == 0) score -= 18
-            else if (rootLooseFiles > 6) score -= 8
+            else if (rootLooseFiles > 4) score -= 8
+            if (emptyOrScratchPaths.isNotEmpty()) score -= 6
             score = score.coerceIn(25, 100)
 
             val status = when {
@@ -234,7 +360,8 @@ object ProjectHealthAnalyzer {
                 avgLinesPerFile = avgLines,
                 healthStatus = status,
                 healthScore = score,
-                languages = breakdown
+                languages = breakdown,
+                structuralIssues = issues
             )
         }
 

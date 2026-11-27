@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProjectSource
 import com.nexusforge.app.data.WorkspaceStats
+import com.nexusforge.app.data.workspace.ProjectTemplate
 import com.nexusforge.app.data.workspace.ProjectType
 import java.text.DateFormat
 import java.util.Date
@@ -65,7 +66,7 @@ fun ProjectPickerSheet(
     projectSummaries: Map<String, WorkspaceStats> = emptyMap(),
     projectTypes: Map<String, ProjectType> = emptyMap(),
     onSelect: (Project) -> Unit,
-    onCreateSandbox: (String) -> Unit,
+    onCreateSandbox: (String, ProjectTemplate) -> Unit,
     onAttachFolder: () -> Unit,
     onRename: (Project, String) -> Unit,
     onDelete: (Project) -> Unit,
@@ -76,7 +77,6 @@ fun ProjectPickerSheet(
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Project?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
-    var newProjectName by remember { mutableStateOf("") }
 
     val filtered = remember(projects, query) {
         if (query.isBlank()) projects
@@ -184,25 +184,12 @@ fun ProjectPickerSheet(
     }
 
     if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            title = { Text("New sandbox project") },
-            text = {
-                OutlinedTextField(
-                    value = newProjectName,
-                    onValueChange = { newProjectName = it },
-                    placeholder = { Text("Project name") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onCreateSandbox(newProjectName.ifBlank { "New sandbox" })
-                    newProjectName = ""
-                    showCreateDialog = false
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
+        NewProjectDialog(
+            onDismiss = { showCreateDialog = false },
+            onCreate = { name, template ->
+                onCreateSandbox(name, template)
+                showCreateDialog = false
+            }
         )
     }
 

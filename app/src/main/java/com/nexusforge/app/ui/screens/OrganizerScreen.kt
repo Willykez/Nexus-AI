@@ -23,33 +23,43 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,8 +78,10 @@ import com.nexusforge.app.data.SettingsStore
 import com.nexusforge.app.data.ToolChip
 import com.nexusforge.app.data.UiChatMessage
 import com.nexusforge.app.data.organizer.LogLine
+import com.nexusforge.app.data.workspace.IssueSeverity
 import com.nexusforge.app.data.workspace.ProjectHealthSummary
 import com.nexusforge.app.data.workspace.ProjectType
+import com.nexusforge.app.data.workspace.StructuralIssue
 import com.nexusforge.app.ui.components.ActionCard
 import com.nexusforge.app.ui.components.CodeViewerDialog
 import com.nexusforge.app.ui.components.CodeViewerPayload
@@ -280,6 +292,32 @@ fun OrganizerScreen(
                             isAnalyzing = state.isAnalyzingHealth,
                             onRefresh = onRefreshHealth
                         )
+                    }
+
+                    state.activeProjectHealth?.let { healthSummary ->
+                        item(key = "cleanup_wizard_card") {
+                            CleanupWizardCard(
+                                projectId = activeProject.id,
+                                projectName = activeProject.name,
+                                issues = healthSummary.structuralIssues,
+                                isRunning = state.organizerRunning,
+                                canApply = isProviderReady,
+                                onInspectFile = { path ->
+                                    val ext = path.substringAfterLast('.', "").ifBlank { null }
+                                    codeViewerPayload = CodeViewerPayload(title = path, language = ext, isLoading = true)
+                                    scope.launch {
+                                        val content = onReadWorkspaceFile(path)
+                                        codeViewerPayload = CodeViewerPayload(title = path, language = ext, code = content, isLoading = false)
+                                    }
+                                },
+                                onConfirmApply = { confirmedIssues ->
+                                    val prompt = buildWizardCleanupPrompt(confirmedIssues)
+                                    strategyGoal = prompt
+                                    selectedPreset = null
+                                    onReorganizeProject(prompt)
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -1382,3 +1420,451 @@ private fun OrganizerErrorBanner(summary: String, onRetry: () -> Unit) {
         }
     }
 }
+
+private enum class WizardStep { IDLE, WALKTHROUGH, CONFIRM }
+
+private fun buildWizardCleanupPrompt(issues: List<StructuralIssue>): String = buildString {
+    append("Apply the confirmed Cleanup Wizard plan step by step. Read affected files first, reorganize cleanly, and update all affected imports/packages:\n")
+    issues.forEachIndexed { index, issue ->
+        append("${index + 1}. ${issue.title}: ${issue.suggestedPlan}")
+        if (issue.affectedPaths.isNotEmpty()) {
+            append(" (Affected: ${issue.affectedPaths.joinToString(", ")})")
+        }
+        append("\n")
+    }
+}.trim()
+
+@Composable
+private fun CleanupWizardCard(
+    projectId: String,
+    projectName: String,
+    issues: List<StructuralIssue>,
+    isRunning: Boolean,
+    canApply: Boolean,
+    onInspectFile: (String) -> Unit,
+    onConfirmApply: (List<StructuralIssue>) -> Unit
+) {
+    var step by remember(projectId, issues) { mutableStateOf(WizardStep.IDLE) }
+    var currentIndex by remember(projectId, issues) { mutableIntStateOf(0) }
+    var selectedIds by remember(projectId, issues) { mutableStateOf(issues.map { it.id }.toSet()) }
+
+    if (issues.isEmpty()) {
+        Surface(
+            color = SuccessGreen.copy(alpha = 0.08f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth().testTag("organizer_wizard_clean")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = SuccessGreen,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Cleanup Wizard · Clean Structure",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "No structural issues detected in \"$projectName\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val safeIndex = currentIndex.coerceIn(0, issues.lastIndex)
+    val selectedIssues = remember(issues, selectedIds) { issues.filter { it.id in selectedIds } }
+    val highCount = remember(issues) { issues.count { it.severity == IssueSeverity.HIGH } }
+    val medCount = remember(issues) { issues.count { it.severity == IssueSeverity.MEDIUM } }
+    val lowCount = remember(issues) { issues.count { it.severity == IssueSeverity.LOW } }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            1.dp,
+            if (step != WizardStep.IDLE) AccentAmber.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier.fillMaxWidth().testTag("organizer_cleanup_wizard_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            when (step) {
+                WizardStep.IDLE -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            color = AccentAmber.copy(alpha = 0.14f),
+                            shape = CircleShape
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoFixHigh,
+                                contentDescription = null,
+                                tint = AccentAmber,
+                                modifier = Modifier.padding(8.dp).size(18.dp)
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Cleanup Wizard",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${issues.size} structural ${if (issues.size == 1) "issue" else "issues"} found — review step by step before organizing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (highCount > 0) SeverityBadge(IssueSeverity.HIGH, count = highCount)
+                        if (medCount > 0) SeverityBadge(IssueSeverity.MEDIUM, count = medCount)
+                        if (lowCount > 0) SeverityBadge(IssueSeverity.LOW, count = lowCount)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            currentIndex = 0
+                            selectedIds = issues.map { it.id }.toSet()
+                            step = WizardStep.WALKTHROUGH
+                        },
+                        enabled = !isRunning,
+                        border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentAmber),
+                        modifier = Modifier.fillMaxWidth().testTag("organizer_start_wizard")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Launch Cleanup Wizard (${issues.size})")
+                    }
+                }
+
+                WizardStep.WALKTHROUGH -> {
+                    val issue = issues[safeIndex]
+                    val isIncluded = issue.id in selectedIds
+                    val severityColor = severityColorFor(issue.severity)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Step ${safeIndex + 1} of ${issues.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            SeverityBadge(issue.severity)
+                        }
+                        TextButton(
+                            onClick = { step = WizardStep.IDLE },
+                            enabled = !isRunning
+                        ) {
+                            Text("Exit")
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { (safeIndex + 1).toFloat() / issues.size.toFloat() },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp))
+                    )
+
+                    Text(
+                        text = issue.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = issue.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        color = severityColor.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, severityColor.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Recommended Fix",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = severityColor
+                            )
+                            Text(
+                                text = issue.suggestedPlan,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (issue.affectedPaths.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Affected files (tap to inspect):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                issue.affectedPaths.take(8).forEach { path ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                                        modifier = Modifier.clickable { onInspectFile(path) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Description,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = path,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = MonoFamily,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                if (issue.affectedPaths.size > 8) {
+                                    Text(
+                                        text = "+${issue.affectedPaths.size - 8} more",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.align(Alignment.CenterVertically)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            selectedIds = if (isIncluded) selectedIds - issue.id else selectedIds + issue.id
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isIncluded) "Included in cleanup plan" else "Skipped for now",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${selectedIssues.size} of ${issues.size} issues queued",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = isIncluded,
+                                onCheckedChange = { checked ->
+                                    selectedIds = if (checked) selectedIds + issue.id else selectedIds - issue.id
+                                },
+                                modifier = Modifier.testTag("wizard_toggle_issue")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (safeIndex > 0) currentIndex = safeIndex - 1 else step = WizardStep.IDLE
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (safeIndex == 0) "Cancel" else "Previous")
+                        }
+
+                        Button(
+                            onClick = {
+                                if (safeIndex < issues.lastIndex) {
+                                    currentIndex = safeIndex + 1
+                                } else {
+                                    step = WizardStep.CONFIRM
+                                }
+                            },
+                            enabled = safeIndex < issues.lastIndex || selectedIssues.isNotEmpty(),
+                            modifier = Modifier.weight(1f).testTag("wizard_next_button")
+                        ) {
+                            Text(if (safeIndex < issues.lastIndex) "Next Issue" else "Review & Confirm")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                WizardStep.CONFIRM -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = AccentAmber, modifier = Modifier.size(20.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Confirm Automatic Reorganization",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${selectedIssues.size} of ${issues.size} fixes selected for \"$projectName\"",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        selectedIssues.forEach { issue ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = true,
+                                        onCheckedChange = { selectedIds = selectedIds - issue.id }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = issue.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${issue.affectedPaths.size} affected files · ${issue.suggestedPlan}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!canApply) {
+                        Text(
+                            text = "Select or add a configured AI provider above to apply the cleanup.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ErrorRed
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { step = WizardStep.WALKTHROUGH },
+                            enabled = !isRunning,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Back")
+                        }
+                        Button(
+                            onClick = {
+                                val toApply = selectedIssues
+                                step = WizardStep.IDLE
+                                onConfirmApply(toApply)
+                            },
+                            enabled = canApply && !isRunning && selectedIssues.isNotEmpty(),
+                            modifier = Modifier.weight(1.4f).testTag("wizard_confirm_apply")
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Apply Cleanup")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeverityBadge(severity: IssueSeverity, count: Int? = null) {
+    val color = severityColorFor(severity)
+    Surface(
+        color = color.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.4f))
+    ) {
+        Text(
+            text = if (count != null) "$count ${severity.label}" else severity.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+private fun severityColorFor(severity: IssueSeverity): Color = when (severity) {
+    IssueSeverity.HIGH -> ErrorRed
+    IssueSeverity.MEDIUM -> AccentAmber
+    IssueSeverity.LOW -> Color(0xFF38BDF8)
+}
+

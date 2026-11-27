@@ -188,6 +188,7 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
         drawerContent = {
             HistorySidebarContent(
                 sessions = state.sessionSummaries,
+                activeSessionId = state.sessionId,
                 providerStatusLabel = providerStatusLabel,
                 isProviderReady = isProviderReady,
                 onNewChat = { viewModel.newChat(); viewModel.selectTab(AppTab.CHAT); scope.launch { drawerState.close() } },

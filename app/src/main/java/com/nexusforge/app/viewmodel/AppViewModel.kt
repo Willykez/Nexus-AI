@@ -36,6 +36,7 @@ import com.nexusforge.app.data.organizer.ProjectDumpEngine
 import com.nexusforge.app.data.organizer.ProjectReorganizerEngine
 import com.nexusforge.app.data.workspace.ProjectHealthAnalyzer
 import com.nexusforge.app.data.workspace.ProjectHealthSummary
+import com.nexusforge.app.data.workspace.ProjectTemplate
 import com.nexusforge.app.data.workspace.ProjectType
 import com.nexusforge.app.data.workspace.RealFolderWorkspaceEngine
 import com.nexusforge.app.data.workspace.SandboxWorkspaceEngine
@@ -229,12 +230,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createSandboxProject(name: String) {
+    fun createSandboxProject(name: String, template: ProjectTemplate = ProjectTemplate.EMPTY) {
         viewModelScope.launch {
             val project = projectStore.createSandbox(name)
+            val files = template.scaffoldFiles(project.name)
+            if (files.isNotEmpty()) {
+                val engine = engineFor(project.source)
+                for ((path, content) in files) {
+                    runCatching { engine.writeFile(path, content) }
+                }
+            }
             val projects = projectStore.list()
             _state.update { it.copy(projects = projects) }
             selectProject(project)
+            if (files.isNotEmpty()) {
+                _snackbar.emit("Created \"${project.name}\" with ${files.size} ${template.label} files")
+            }
         }
     }
 
