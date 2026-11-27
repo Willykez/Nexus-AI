@@ -29,12 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.OpenInFull
 
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,19 +53,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 import com.nexusforge.app.ui.theme.MonoFamily
+import com.nexusforge.app.ui.theme.SuccessGreen
 
 import kotlinx.coroutines.delay
 
@@ -239,7 +245,8 @@ private fun splitMarkdownBlocks(raw: String): List<MdBlock> {
  */
 private fun renderInline(
     line: String,
-    codeBackground: Color
+    codeBackground: Color,
+    linkColor: Color
 ): AnnotatedString {
     return buildAnnotatedString {
         var cursor = 0
@@ -260,25 +267,15 @@ private fun renderInline(
 
                     if (closingBracket > 0 && token.endsWith(")")) {
                         val label = token.substring(1, closingBracket)
-                        val url = token.substring(
-                            closingBracket + 2,
-                            token.length - 1
-                        )
-
                         withStyle(
                             SpanStyle(
-                                color = codeBackground.copy(alpha = 0f)
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium
                             )
                         ) {
                             append(label)
                         }
-
-                        /*
-                         * The URL is intentionally not displayed.
-                         *
-                         * We keep the visible Markdown clean without introducing
-                         * a clickable URL dependency. The text remains selectable.
-                         */
                     } else {
                         append(token)
                     }
@@ -389,22 +386,14 @@ private fun renderInline(
 private fun CodeBlock(
     language: String?,
     code: String,
-    live: Boolean
+    live: Boolean,
+    onExpandCode: ((language: String?, code: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
     var copied by remember { mutableStateOf(false) }
-
-    /*
-     * Default expanded.
-     *
-     * The user can collapse completed code blocks.
-     * Streaming blocks are always expanded.
-     */
-    var manuallyExpanded by remember {
-        mutableStateOf(true)
-    }
+    var manuallyExpanded by remember { mutableStateOf(true) }
 
     val expanded = live || manuallyExpanded
 
@@ -417,31 +406,11 @@ private fun CodeBlock(
     val verticalScrollState = rememberScrollState()
     val horizontalScrollState = rememberScrollState()
 
-    /*
-     * CRITICAL CRASH FIX
-     *
-     * A LazyColumn measures its children with an effectively unbounded
-     * vertical constraint.
-     *
-     * Therefore:
-     *
-     *     verticalScroll()
-     *
-     * MUST have a finite height above it.
-     *
-     * The previous implementation only used heightIn() while live.
-     * Completed blocks then became:
-     *
-     *     verticalScroll(...)
-     *
-     * inside LazyColumn with no finite height -> crash.
-     *
-     * We now ALWAYS provide a finite maximum height.
-     */
-    val codeMaxHeight = if (live) {
-        130.dp
-    } else {
-        320.dp
+    // Live "cloud" preview shows just the newest ~4-5 lines while streaming; completed blocks
+    // stay compact inline (with Expand button for full-screen view).
+    val codeMaxHeight = if (live) 104.dp else 260.dp
+    val lineCount = remember(code) {
+        if (code.isEmpty()) 0 else code.count { it == '\n' } + 1
     }
 
     LaunchedEffect(copied) {
@@ -451,98 +420,112 @@ private fun CodeBlock(
         }
     }
 
-    /*
-     * Keep a streaming block following the newest content.
-     */
     LaunchedEffect(code, live) {
         if (live) {
-            verticalScrollState.animateScrollTo(
-                verticalScrollState.maxValue
-            )
+            verticalScrollState.scrollTo(verticalScrollState.maxValue)
         }
     }
 
+    val codeBg = MaterialTheme.colorScheme.background
+
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(10.dp),
+        color = codeBg,
         border = BorderStroke(
             1.dp,
             if (live) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
             } else {
                 MaterialTheme.colorScheme.outline
             }
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 4.dp)
     ) {
-
         Column {
-
-            /* ------------------------------------------------------------------ */
-            /* Code header                                                        */
-            /* ------------------------------------------------------------------ */
-
+            /* Code header */
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .padding(
-                        horizontal = 12.dp,
-                        vertical = 8.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-
                 if (live) {
-
-                    PulsingDot(
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
+                    PulsingDot(color = MaterialTheme.colorScheme.primary)
                     Text(
-                        text =
-                            "  Writing " +
-                                (language
-                                    ?.ifBlank { null }
-                                    ?: "code") +
-                                "…",
+                        text = "  Writing ${language?.ifBlank { null } ?: "code"}…",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
-                        letterSpacing = 0.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-
+                    if (lineCount > 0) {
+                        Surface(
+                            color = codeBg.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "$lineCount ln",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFamily,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (onExpandCode != null && code.isNotBlank()) {
+                        HeaderIconButton(
+                            icon = Icons.Default.OpenInFull,
+                            contentDescription = "Expand code",
+                            tint = MaterialTheme.colorScheme.primary
+                        ) {
+                            onExpandCode(language, code)
+                        }
+                    }
                 } else {
-
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement =
-                            Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-
                         Icon(
                             imageVector = Icons.Default.Code,
                             contentDescription = null,
-                            tint =
-                                MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
                         )
-
                         Text(
                             text = displayLanguage(language),
-                            style =
-                                MaterialTheme.typography.labelSmall,
-                            color =
-                                MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                            fontFamily = MonoFamily
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = MonoFamily,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        if (lineCount > 0) {
+                            Text(
+                                text = "· $lineCount ln",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontFamily = MonoFamily,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+
+                    if (onExpandCode != null) {
+                        HeaderIconButton(
+                            icon = Icons.Default.OpenInFull,
+                            contentDescription = "Expand code",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("code_block_expand")
+                        ) {
+                            onExpandCode(language, code)
+                        }
                     }
 
                     HeaderIconButton(
@@ -554,100 +537,70 @@ private fun CodeBlock(
                             language = language,
                             code = code
                         )
-
                         if (uri != null) {
-                            val intent =
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(
-                                        Intent.EXTRA_STREAM,
-                                        uri
-                                    )
-                                    addFlags(
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    )
-                                }
-
-                            context.startActivity(
-                                Intent.createChooser(
-                                    intent,
-                                    "Save code"
-                                )
-                            )
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Save code"))
                         }
                     }
 
                     HeaderIconButton(
-                        icon =
-                            if (copied) {
-                                Icons.Default.Check
-                            } else {
-                                Icons.Default.ContentCopy
-                            },
-                        contentDescription =
-                            if (copied) {
-                                "Copied"
-                            } else {
-                                "Copy code"
-                            }
+                        icon = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                        contentDescription = if (copied) "Copied" else "Copy code",
+                        tint = if (copied) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("code_block_copy")
                     ) {
-                        clipboard.setText(
-                            AnnotatedString(code)
-                        )
+                        clipboard.setText(AnnotatedString(code))
                         copied = true
                     }
 
                     HeaderIconButton(
-                        icon =
-                            Icons.Default.KeyboardArrowDown,
-                        contentDescription =
-                            if (expanded) {
-                                "Collapse"
-                            } else {
-                                "Expand"
-                            },
-                        modifier =
-                            Modifier.rotate(chevronRotation)
+                        icon = Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Collapse" else "Expand inline",
+                        modifier = Modifier.rotate(chevronRotation)
                     ) {
                         manuallyExpanded = !manuallyExpanded
                     }
                 }
             }
 
-            /* ------------------------------------------------------------------ */
-            /* Code content                                                       */
-            /* ------------------------------------------------------------------ */
-
+            /* Code content */
             if (expanded) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = codeMaxHeight)
+                            .verticalScroll(verticalScrollState)
+                            .horizontalScroll(horizontalScrollState)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = code,
+                                fontFamily = MonoFamily,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.5.sp,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    }
 
-                Box(
-                    modifier = Modifier
-                        /*
-                         * THIS MUST ALWAYS EXIST ABOVE verticalScroll().
-                         *
-                         * Both live and completed code blocks are now safe
-                         * inside LazyColumn.
-                         */
-                        .heightIn(
-                            max = codeMaxHeight
-                        )
-                        .verticalScroll(
-                            verticalScrollState
-                        )
-                        .horizontalScroll(
-                            horizontalScrollState
-                        )
-                        .padding(14.dp)
-                ) {
-
-                    SelectionContainer {
-
-                        Text(
-                            text = code,
-                            fontFamily = MonoFamily,
-                            style =
-                                MaterialTheme.typography.bodyMedium,
-                            lineHeight = 20.sp
+                    // Cloud-like top fade while actively streaming so only latest lines stand out
+                    if (live) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(codeBg, codeBg.copy(alpha = 0f))
+                                    )
+                                )
                         )
                     }
                 }
@@ -665,6 +618,7 @@ private fun HeaderIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
     androidx.compose.material3.IconButton(
@@ -674,9 +628,8 @@ private fun HeaderIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint =
-                MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = modifier.size(17.dp)
+            tint = tint,
+            modifier = modifier.size(16.dp)
         )
     }
 }
@@ -871,7 +824,8 @@ private fun PulsingDot(
 fun MarkdownText(
     raw: String,
     modifier: Modifier = Modifier,
-    isStreaming: Boolean = false
+    isStreaming: Boolean = false,
+    onExpandCode: ((language: String?, code: String) -> Unit)? = null
 ) {
     val blocks = remember(raw) {
         splitMarkdownBlocks(raw)
@@ -881,9 +835,11 @@ fun MarkdownText(
         MaterialTheme.colorScheme.onSurface.copy(
             alpha = 0.10f
         )
+    val linkColor = MaterialTheme.colorScheme.primary
 
     Column(
-        modifier = modifier
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
 
         for (block in blocks) {
@@ -895,9 +851,8 @@ fun MarkdownText(
                     CodeBlock(
                         language = block.language,
                         code = block.code,
-                        live =
-                            isStreaming &&
-                                block.isOpen
+                        live = isStreaming && block.isOpen,
+                        onExpandCode = onExpandCode
                     )
                 }
 
@@ -905,7 +860,8 @@ fun MarkdownText(
 
                     MarkdownTextBlock(
                         content = block.content,
-                        codeBackground = codeBackground
+                        codeBackground = codeBackground,
+                        linkColor = linkColor
                     )
                 }
             }
@@ -920,7 +876,8 @@ fun MarkdownText(
 @Composable
 private fun MarkdownTextBlock(
     content: String,
-    codeBackground: Color
+    codeBackground: Color,
+    linkColor: Color
 ) {
     if (content.isBlank()) return
 
@@ -939,269 +896,119 @@ private fun MarkdownTextBlock(
 
                 val rawLine = lines[index]
 
-                /*
-                 * Preserve paragraph separation without rendering empty
-                 * Text composables.
-                 */
                 if (rawLine.isBlank()) {
                     index++
                     continue
                 }
 
-                val header =
-                    HEADER_LINE.matchEntire(rawLine)
-
-                val bullet =
-                    BULLET_LINE.matchEntire(rawLine)
-
-                val numbered =
-                    NUMBERED_LINE.matchEntire(rawLine)
-
-                val quote =
-                    QUOTE_LINE.matchEntire(rawLine)
-
-                val horizontalRule =
-                    HORIZONTAL_RULE.matches(rawLine)
+                val header = HEADER_LINE.matchEntire(rawLine)
+                val bullet = BULLET_LINE.matchEntire(rawLine)
+                val numbered = NUMBERED_LINE.matchEntire(rawLine)
+                val quote = QUOTE_LINE.matchEntire(rawLine)
+                val horizontalRule = HORIZONTAL_RULE.matches(rawLine)
 
                 when {
-
-                    /* ------------------------------------------------------ */
-                    /* Horizontal rule                                         */
-                    /* ------------------------------------------------------ */
-
                     horizontalRule -> {
-
                         Surface(
-                            color =
-                                MaterialTheme.colorScheme
-                                    .outline.copy(alpha = 0.55f),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    vertical = 8.dp
-                                )
-                                .size(
-                                    height = 1.dp,
-                                    width = 1.dp
-                                )
+                                .padding(vertical = 6.dp)
+                                .height(1.dp)
                         ) {}
                     }
 
-                    /* ------------------------------------------------------ */
-                    /* Heading                                                  */
-                    /* ------------------------------------------------------ */
-
                     header != null -> {
-
-                        val level =
-                            header.groupValues[1].length
-
-                        val headingText =
-                            header.groupValues[2]
-                                .trim()
-
-                        val style =
-                            when (level) {
-
-                                1 ->
-                                    MaterialTheme.typography
-                                        .headlineSmall
-
-                                2 ->
-                                    MaterialTheme.typography
-                                        .titleLarge
-
-                                3 ->
-                                    MaterialTheme.typography
-                                        .titleMedium
-
-                                else ->
-                                    MaterialTheme.typography
-                                        .bodyLarge
-                            }
-
+                        val level = header.groupValues[1].length
+                        val headingText = header.groupValues[2].trim()
+                        val style = when (level) {
+                            1 -> MaterialTheme.typography.headlineSmall
+                            2 -> MaterialTheme.typography.titleLarge
+                            3 -> MaterialTheme.typography.titleMedium
+                            else -> MaterialTheme.typography.bodyLarge
+                        }
                         Text(
-                            text = renderInline(
-                                headingText,
-                                codeBackground
-                            ),
+                            text = renderInline(headingText, codeBackground, linkColor),
                             style = style,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(
-                                top =
-                                    if (level <= 2) {
-                                        10.dp
-                                    } else {
-                                        6.dp
-                                    },
-                                bottom = 3.dp
+                                top = if (level <= 2) 8.dp else 5.dp,
+                                bottom = 2.dp
                             )
                         )
                     }
 
-                    /* ------------------------------------------------------ */
-                    /* Bullet list                                              */
-                    /* ------------------------------------------------------ */
-
                     bullet != null -> {
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = 4.dp,
-                                    top = 2.dp
-                                ),
-                            verticalAlignment =
-                                Alignment.Top
+                                .padding(start = 4.dp, top = 2.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-
                             Text(
                                 text = "•",
-                                style =
-                                    MaterialTheme.typography
-                                        .bodyMedium,
-                                modifier =
-                                    Modifier.padding(
-                                        end = 8.dp
-                                    )
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(end = 8.dp)
                             )
-
                             Text(
-                                text = renderInline(
-                                    bullet.groupValues[1]
-                                        .trim(),
-                                    codeBackground
-                                ),
-                                style =
-                                    MaterialTheme.typography
-                                        .bodyMedium,
-                                modifier =
-                                    Modifier.weight(1f)
+                                text = renderInline(bullet.groupValues[1].trim(), codeBackground, linkColor),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
-                    /* ------------------------------------------------------ */
-                    /* Numbered list                                           */
-                    /* ------------------------------------------------------ */
-
                     numbered != null -> {
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = 4.dp,
-                                    top = 2.dp
-                                ),
-                            verticalAlignment =
-                                Alignment.Top
+                                .padding(start = 4.dp, top = 2.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-
                             Text(
-                                text =
-                                    "${numbered.groupValues[1]}.",
-                                style =
-                                    MaterialTheme.typography
-                                        .bodyMedium,
-                                modifier =
-                                    Modifier.padding(
-                                        end = 8.dp
-                                    )
+                                text = "${numbered.groupValues[1]}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(end = 8.dp)
                             )
-
                             Text(
-                                text = renderInline(
-                                    numbered.groupValues[2]
-                                        .trim(),
-                                    codeBackground
-                                ),
-                                style =
-                                    MaterialTheme.typography
-                                        .bodyMedium,
-                                modifier =
-                                    Modifier.weight(1f)
+                                text = renderInline(numbered.groupValues[2].trim(), codeBackground, linkColor),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
-                    /* ------------------------------------------------------ */
-                    /* Blockquote                                               */
-                    /* ------------------------------------------------------ */
-
                     quote != null -> {
-
                         Surface(
-                            color =
-                                MaterialTheme.colorScheme
-                                    .surfaceVariant,
-                            shape =
-                                RoundedCornerShape(6.dp),
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        top = 3.dp,
-                                        bottom = 2.dp
-                                    )
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 3.dp, bottom = 2.dp)
                         ) {
-
-                            Row(
-                                verticalAlignment =
-                                    Alignment.Top
-                            ) {
-
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Surface(
-                                    color =
-                                        MaterialTheme.colorScheme
-                                            .primary,
-                                    modifier =
-                                        Modifier.size(
-                                            width = 3.dp,
-                                            height = 36.dp
-                                        )
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(width = 3.dp, height = 32.dp)
                                 ) {}
-
                                 Text(
-                                    text = renderInline(
-                                        quote.groupValues[1],
-                                        codeBackground
-                                    ),
-                                    modifier =
-                                        Modifier.padding(
-                                            horizontal = 10.dp,
-                                            vertical = 8.dp
-                                        ),
-                                    style =
-                                        MaterialTheme.typography
-                                            .bodyMedium,
-                                    fontStyle =
-                                        FontStyle.Italic
+                                    text = renderInline(quote.groupValues[1], codeBackground, linkColor),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontStyle = FontStyle.Italic
                                 )
                             }
                         }
                     }
 
-                    /* ------------------------------------------------------ */
-                    /* Normal paragraph                                         */
-                    /* ------------------------------------------------------ */
-
                     else -> {
-
                         Text(
-                            text = renderInline(
-                                rawLine,
-                                codeBackground
-                            ),
-                            style =
-                                MaterialTheme.typography
-                                    .bodyMedium,
-                            modifier =
-                                Modifier.padding(
-                                    top = 2.dp,
-                                    bottom = 1.dp
-                                )
+                            text = renderInline(rawLine, codeBackground, linkColor),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 1.dp)
                         )
                     }
                 }

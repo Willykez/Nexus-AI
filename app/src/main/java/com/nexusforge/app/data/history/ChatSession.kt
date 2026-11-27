@@ -3,13 +3,25 @@ package com.nexusforge.app.data.history
 import com.nexusforge.app.data.ChatMessage
 import kotlinx.serialization.Serializable
 
+@Serializable
+data class PersistedToolChip(
+    val toolName: String,
+    val path: String? = null,
+    val status: String = "DONE",
+    val codePreview: String? = null,
+    val lineCount: Int? = null
+)
+
 /** One rendered turn, kept simple enough to redraw a session instantly on resume. */
 @Serializable
 data class PersistedMessage(
     val role: String, // "user" | "assistant"
     val text: String,
     val toolSummaries: List<String> = emptyList(), // e.g. "write_file Task.kt — done"
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val toolChips: List<PersistedToolChip> = emptyList(),
+    val modelLabel: String? = null,
+    val timestamp: Long? = null
 )
 
 /**

@@ -1,19 +1,25 @@
 package com.nexusforge.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
@@ -26,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,9 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProjectSource
+import com.nexusforge.app.data.WorkspaceStats
+import com.nexusforge.app.data.workspace.ProjectType
 import java.text.DateFormat
 import java.util.Date
 
@@ -50,6 +62,8 @@ import java.util.Date
 fun ProjectPickerSheet(
     projects: List<Project>,
     activeProjectId: String?,
+    projectSummaries: Map<String, WorkspaceStats> = emptyMap(),
+    projectTypes: Map<String, ProjectType> = emptyMap(),
     onSelect: (Project) -> Unit,
     onCreateSandbox: (String) -> Unit,
     onAttachFolder: () -> Unit,
@@ -64,39 +78,81 @@ fun ProjectPickerSheet(
     var showCreateDialog by remember { mutableStateOf(false) }
     var newProjectName by remember { mutableStateOf("") }
 
-    val filtered = if (query.isBlank()) projects else projects.filter { it.name.contains(query, ignoreCase = true) }
+    val filtered = remember(projects, query) {
+        if (query.isBlank()) projects
+        else projects.filter {
+            it.name.contains(query, ignoreCase = true) ||
+                formatDate(it.lastUsedAt).contains(query, ignoreCase = true)
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text("Switch project", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Switch project", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
 
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search projects") },
+                placeholder = { Text("Search projects by name or date…") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else null,
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
             Row(
-                Modifier.fillMaxWidth().padding(top = 12.dp).clickable { showCreateDialog = true },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("New sandbox project", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 12.dp))
-            }
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onAttachFolder),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Attach a real folder", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 12.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.weight(1f).clickable { showCreateDialog = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New sandbox", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.weight(1f).clickable(onClick = onAttachFolder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Attach folder", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            HorizontalDivider()
 
             if (filtered.isEmpty()) {
                 Text(
@@ -107,10 +163,15 @@ fun ProjectPickerSheet(
                     modifier = Modifier.padding(vertical = 16.dp)
                 )
             } else {
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(filtered, key = { it.id }) { project ->
                         ProjectRow(
                             project = project,
+                            projectType = projectTypes[project.id] ?: ProjectType.GENERAL,
+                            stats = projectSummaries[project.id],
                             isActive = project.id == activeProjectId,
                             onClick = { onSelect(project) },
                             onRenameRequested = { renameTarget = project; renameText = project.name },
@@ -175,6 +236,8 @@ fun ProjectPickerSheet(
 @Composable
 private fun ProjectRow(
     project: Project,
+    projectType: ProjectType,
+    stats: WorkspaceStats?,
     isActive: Boolean,
     onClick: () -> Unit,
     onRenameRequested: () -> Unit,
@@ -183,45 +246,70 @@ private fun ProjectRow(
     var menuOpen by remember { mutableStateOf(false) }
     val isAttached = project.source is ProjectSource.AttachedFolder
 
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Surface(
+        color = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+        ),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
-        Icon(
-            if (isAttached) Icons.Default.FolderOpen else Icons.Default.Folder,
-            contentDescription = null,
-            tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Column(Modifier.weight(1f)) {
-            Text(project.name, style = MaterialTheme.typography.bodyLarge, fontWeight = if (isActive) androidx.compose.ui.text.font.FontWeight.SemiBold else null)
-            Text(
-                "${if (isAttached) "Attached folder" else "Sandbox"} · used ${formatDate(project.lastUsedAt)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ProjectTypeIconBadge(
+                projectType = projectType,
+                isAttachedFolder = isAttached,
+                isActive = isActive,
+                containerSize = 38.dp
             )
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = "Project actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        project.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    ProjectTypePill(projectType = projectType)
+                }
+                val fileCountLabel = stats?.let { "${it.fileCount} files · " } ?: ""
+                Text(
+                    "${fileCountLabel}${if (isAttached) "Device folder" else "Sandbox"} · ${formatDate(project.lastUsedAt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("Rename") },
-                    leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
-                    onClick = { menuOpen = false; onRenameRequested() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Delete") },
-                    leadingIcon = { Icon(Icons.Default.Delete, null) },
-                    onClick = { menuOpen = false; onDeleteRequested() }
-                )
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "Project actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                        onClick = { menuOpen = false; onRenameRequested() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete") },
+                        leadingIcon = { Icon(Icons.Default.Delete, null) },
+                        onClick = { menuOpen = false; onDeleteRequested() }
+                    )
+                }
             }
         }
     }
 }
-
-@Composable
-private fun Box(content: @Composable () -> Unit) = androidx.compose.foundation.layout.Box(content = { content() })
 
 private fun formatDate(millis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(millis))

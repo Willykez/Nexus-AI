@@ -30,11 +30,17 @@ import com.nexusforge.app.data.history.ChatHistoryStore
 import com.nexusforge.app.data.history.ChatSession
 import com.nexusforge.app.data.history.ChatSessionSummary
 import com.nexusforge.app.data.history.PersistedMessage
+import com.nexusforge.app.data.history.PersistedToolChip
 import com.nexusforge.app.data.organizer.LogLine
 import com.nexusforge.app.data.organizer.ProjectDumpEngine
+import com.nexusforge.app.data.organizer.ProjectReorganizerEngine
+import com.nexusforge.app.data.workspace.ProjectHealthAnalyzer
+import com.nexusforge.app.data.workspace.ProjectHealthSummary
+import com.nexusforge.app.data.workspace.ProjectType
 import com.nexusforge.app.data.workspace.RealFolderWorkspaceEngine
 import com.nexusforge.app.data.workspace.SandboxWorkspaceEngine
 import com.nexusforge.app.data.workspace.WorkspaceEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,13 +85,20 @@ data class AppUiState(
     val statusLabel: String = "Idle",
     val error: String? = null,
 
-    // workspace
+    // workspace (supports both multi-project root folders and inside-project browsing)
     val fileTree: FileNode = FileNode("", "project", true, 0),
     val projectFilePaths: List<String> = emptyList(), // flattened, for @ mentions
     val highlightedPath: String? = null,
     val selectedFile: String? = null,
     val selectedFileContent: String = "",
     val workspaceStats: WorkspaceStats? = null,
+    val projectSummaries: Map<String, WorkspaceStats> = emptyMap(),
+    val projectTypes: Map<String, ProjectType> = emptyMap(),
+    val activeProjectHealth: ProjectHealthSummary? = null,
+    val isAnalyzingHealth: Boolean = false,
+    val inspectedProjectId: String? = null,
+    val inspectedProjectTree: FileNode? = null,
+    val inspectedFolderPath: String = "",
     val lastExportedZip: String? = null,
     val showFileTreeSheet: Boolean = false,
 
@@ -94,14 +107,27 @@ data class AppUiState(
     val showHistorySidebar: Boolean = false,
 
     // organizer
+    val organizerMode: OrganizerMode = OrganizerMode.REORGANIZE,
     val organizerLog: List<LogLine> = emptyList(),
     val organizerRunning: Boolean = false,
     val organizerPhase: OrganizerPhase = OrganizerPhase.IDLE,
     val organizerThinkingChars: Int = 0,
-    val organizerResultSummary: String? = null
+    val organizerResultSummary: String? = null,
+    val organizerStatusLabel: String = "Idle",
+    val organizerMessages: List<UiChatMessage> = emptyList(),
+    val organizerDumpChips: List<ToolChip> = emptyList(),
+    val organizerStats: OrganizerStats = OrganizerStats()
 )
 
 enum class OrganizerPhase { IDLE, THINKING, WRITING, DONE, FAILED }
+enum class OrganizerMode { REORGANIZE, IMPORT_DUMP }
+
+data class OrganizerStats(
+    val filesRead: Int = 0,
+    val filesWritten: Int = 0,
+    val filesMoved: Int = 0,
+    val filesDeleted: Int = 0
+)
 
 private fun flattenFiles(node: FileNode, acc: MutableList<String> = mutableListOf()): List<String> {
     if (!node.isDirectory && node.path.isNotBlank()) acc.add(node.path)
@@ -126,6 +152,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var workspaceEngine: WorkspaceEngine? = null
     private var apiMessages = mutableListOf<ChatMessage>()
     private var agentJob: Job? = null
+    private var organizerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -205,6 +232,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun createSandboxProject(name: String) {
         viewModelScope.launch {
             val project = projectStore.createSandbox(name)
+            val projects = projectStore.list()
+            _state.update { it.copy(projects = projects) }
             selectProject(project)
         }
     }
@@ -219,6 +248,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val project = projectStore.attachFolder(treeUri.toString(), displayName)
+            val projects = projectStore.list()
+            _state.update { it.copy(projects = projects) }
             selectProject(project)
             _snackbar.emit("Attached folder: $displayName")
         }
@@ -232,6 +263,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (_state.value.activeProject?.id == project.id) {
                 _state.update { it.copy(activeProject = projects.find { p -> p.id == project.id }) }
             }
+            refreshAllProjectSummaries()
         }
     }
 
@@ -239,10 +271,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             projectStore.delete(project.id)
             val projects = projectStore.list()
-            _state.update { it.copy(projects = projects) }
+            _state.update {
+                it.copy(
+                    projects = projects,
+                    inspectedProjectId = if (it.inspectedProjectId == project.id) null else it.inspectedProjectId,
+                    inspectedProjectTree = if (it.inspectedProjectId == project.id) null else it.inspectedProjectTree,
+                    inspectedFolderPath = if (it.inspectedProjectId == project.id) "" else it.inspectedFolderPath
+                )
+            }
             if (_state.value.activeProject?.id == project.id) {
                 val replacement = projects.firstOrNull() ?: projectStore.createSandbox("My Sandbox")
                 selectProject(replacement)
+            } else {
+                refreshAllProjectSummaries()
             }
             _snackbar.emit("Deleted \"${project.name}\"")
         }
@@ -361,7 +402,97 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun stopAgent() {
         agentJob?.cancel()
         agentJob = null
-        _state.update { it.copy(isAgentRunning = false, statusLabel = "Stopped") }
+        _state.update { current ->
+            current.copy(
+                isAgentRunning = false,
+                statusLabel = "Stopped",
+                messages = current.messages.map { msg ->
+                    if (msg.isStreaming || msg.toolChips.any { it.status == ToolStatus.RUNNING }) {
+                        msg.copy(
+                            isStreaming = false,
+                            toolChips = msg.toolChips.map { chip ->
+                                if (chip.status == ToolStatus.RUNNING) {
+                                    chip.copy(status = ToolStatus.ERROR, detail = "Stopped")
+                                } else chip
+                            }
+                        )
+                    } else msg
+                }
+            )
+        }
+    }
+
+    fun retryTurn(targetMessageId: String? = null) {
+        if (_state.value.isAgentRunning) return
+        val engine = workspaceEngine
+        val project = _state.value.activeProject
+        if (engine == null || project == null) {
+            viewModelScope.launch { _snackbar.emit("Pick a project first.") }
+            openProjectPicker()
+            return
+        }
+        val providerProfile = _state.value.activeProviderProfile
+        if (providerProfile == null) {
+            viewModelScope.launch { _snackbar.emit("Add or pick a provider first.") }
+            openProviderPicker()
+            return
+        }
+
+        val currentMessages = _state.value.messages
+        if (currentMessages.isEmpty()) return
+
+        val anchorIndex = if (targetMessageId != null) {
+            currentMessages.indexOfFirst { it.id == targetMessageId }.takeIf { it >= 0 } ?: currentMessages.lastIndex
+        } else {
+            currentMessages.lastIndex
+        }
+
+        val userIndex = (anchorIndex downTo 0).firstOrNull { currentMessages[it].role == "user" } ?: return
+        val userUiMessage = currentMessages[userIndex]
+        val userOrdinal = currentMessages.subList(0, userIndex + 1).count { it.role == "user" }
+
+        val trimmedMessages = currentMessages.subList(0, userIndex + 1)
+        _state.update { it.copy(messages = trimmedMessages, error = null) }
+
+        agentJob = viewModelScope.launch {
+            var seenUsers = 0
+            var apiCutIndex = -1
+            for (i in apiMessages.indices) {
+                if (apiMessages[i].role == "user") {
+                    seenUsers++
+                    if (seenUsers == userOrdinal) {
+                        apiCutIndex = i
+                        break
+                    }
+                }
+            }
+
+            if (apiCutIndex >= 0) {
+                apiMessages = apiMessages.subList(0, apiCutIndex + 1).toMutableList()
+            } else {
+                // Fallback if apiMessages was out of sync (e.g. legacy session)
+                val settings = _state.value.settings
+                val rebuilt = mutableListOf(
+                    ChatMessage(
+                        role = "system",
+                        content = ToolRegistry.systemPrompt(
+                            settings?.capabilities ?: CapabilityFlags(),
+                            project.source
+                        )
+                    )
+                )
+                for (m in trimmedMessages) {
+                    if (m.role == "user") {
+                        rebuilt.add(ChatMessage(role = "user", content = expandMentions(m.text, engine)))
+                    } else if (m.text.isNotBlank()) {
+                        rebuilt.add(ChatMessage(role = "assistant", content = m.text))
+                    }
+                }
+                apiMessages = rebuilt
+            }
+
+            runAgentLoop(engine, providerProfile)
+        }
     }
 
     fun newChat() {
@@ -380,9 +511,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             apiMessages = session.apiMessages.toMutableList()
             val restored = session.renderedMessages.map { pm ->
+                val restoredChips = if (pm.toolChips.isNotEmpty()) {
+                    pm.toolChips.map { ptc ->
+                        val status = runCatching { ToolStatus.valueOf(ptc.status) }.getOrDefault(ToolStatus.DONE)
+                        ToolChip(
+                            toolName = ptc.toolName,
+                            path = ptc.path,
+                            status = status,
+                            codePreview = ptc.codePreview,
+                            lineCount = ptc.lineCount
+                        )
+                    }
+                } else {
+                    pm.toolSummaries.map { summary ->
+                        val parts = summary.split(" ", limit = 2)
+                        ToolChip(
+                            toolName = parts.firstOrNull().orEmpty().ifBlank { summary },
+                            path = parts.getOrNull(1),
+                            status = ToolStatus.DONE
+                        )
+                    }
+                }
                 UiChatMessage(
-                    role = pm.role, text = pm.text, isError = pm.isError,
-                    toolChips = pm.toolSummaries.map { summary -> ToolChip(toolName = summary, status = ToolStatus.DONE) }
+                    role = pm.role,
+                    text = pm.text,
+                    isError = pm.isError,
+                    toolChips = restoredChips,
+                    modelLabel = pm.modelLabel ?: session.providerLabel.takeIf { it != "—" },
+                    timestamp = pm.timestamp ?: session.updatedAt
                 )
             }
             val project = session.projectId?.let { projectStore.get(it) }
@@ -430,8 +586,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     apiMessages = apiMessages.toList(),
                     renderedMessages = current.messages.map { m ->
                         PersistedMessage(
-                            role = m.role, text = m.text, isError = m.isError,
-                            toolSummaries = m.toolChips.map { chip -> "${chip.toolName}${chip.path?.let { " $it" } ?: ""}" }
+                            role = m.role,
+                            text = m.text,
+                            isError = m.isError,
+                            toolSummaries = m.toolChips.map { chip -> "${chip.toolName}${chip.path?.let { " $it" } ?: ""}" },
+                            toolChips = m.toolChips.map { chip ->
+                                PersistedToolChip(
+                                    toolName = chip.toolName,
+                                    path = chip.path,
+                                    status = chip.status.name,
+                                    codePreview = chip.codePreview?.take(64_000),
+                                    lineCount = chip.lineCount
+                                )
+                            },
+                            modelLabel = m.modelLabel,
+                            timestamp = m.timestamp
                         )
                     }
                 )
@@ -449,7 +618,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var round = 0
             while (round < MAX_AGENT_ROUNDS) {
                 round++
-                val assistant = UiChatMessage(role = "assistant", isStreaming = true)
+                val assistant = UiChatMessage(
+                    role = "assistant",
+                    isStreaming = true,
+                    modelLabel = providerProfile.model
+                )
                 _state.update { it.copy(messages = it.messages + assistant) }
 
                 val text = StringBuilder()
@@ -475,34 +648,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         delta.toolCalls?.forEach { part ->
                             val holder = calls.getOrPut(part.index) { MutablePendingCall() }
-                            // Guard against blank, not just null: OpenAI itself omits id/name
-                            // entirely on continuation chunks, but many self-hosted/custom
-                            // OpenAI-compatible servers (exactly what a "Custom" provider is)
-                            // send them as an EXPLICIT empty string instead of omitting the
-                            // field. A plain ?.let on that empty string would silently wipe out
-                            // an id/name we'd already correctly captured from the first chunk —
-                            // which is exactly what turned every single call into "unknown_tool"
-                            // here. Only ever accept a non-blank value.
                             part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
                             part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
                             part.function?.arguments?.let { holder.arguments.append(it) }
                         }
                         if (!delta.toolCalls.isNullOrEmpty()) {
-                            // Rebuilt from `calls` (keyed by the stream's own index) every time,
-                            // rather than searched-and-replaced by toolName — a call's name can
-                            // legitimately arrive blank in its first chunk and fill in a moment
-                            // later, and matching by name meant that blank-named chip became a
-                            // permanently-"running" orphan the instant the real name showed up,
-                            // which is exactly the frozen second chip in the bug report.
                             updateMessage(assistant.id) { msg ->
                                 val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
-                                    val path = extractField(c.arguments.toString(), "path")
-                                        ?: extractField(c.arguments.toString(), "archiveName")
-                                    ToolChip(c.name.ifBlank { "unknown_tool" }, path, ToolStatus.RUNNING)
+                                    val argsStr = c.arguments.toString()
+                                    val toolName = c.name.ifBlank { "unknown_tool" }
+                                    val path = extractPartialJsonString(argsStr, "path")
+                                        ?: extractPartialJsonString(argsStr, "archiveName")
+                                    val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
+                                        extractPartialJsonString(argsStr, "content")
+                                    } else null
+                                    val lineCount = liveCode?.let { countLines(it) }
+                                    ToolChip(
+                                        toolName = toolName,
+                                        path = path,
+                                        status = ToolStatus.RUNNING,
+                                        codePreview = liveCode,
+                                        lineCount = lineCount
+                                    )
                                 }
                                 msg.copy(toolChips = liveChips)
                             }
-                            _state.update { it.copy(statusLabel = "Running…") }
+                            val activeTool = calls.entries.lastOrNull()?.value
+                            val statusText = when (activeTool?.name) {
+                                ToolRegistry.WRITE_FILE -> {
+                                    val p = extractPartialJsonString(activeTool.arguments.toString(), "path")
+                                    if (!p.isNullOrBlank()) "Writing $p…" else "Writing file…"
+                                }
+                                ToolRegistry.READ_FILE -> "Reading file…"
+                                ToolRegistry.LIST_FILES -> "Scanning workspace…"
+                                ToolRegistry.ZIP_PROJECT -> "Packaging ZIP…"
+                                else -> "Running…"
+                            }
+                            _state.update { it.copy(statusLabel = statusText) }
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -514,20 +696,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 updateMessage(assistant.id) { it.copy(isStreaming = false) }
 
                 if (streamError != null) {
-                    updateMessage(assistant.id) { it.copy(text = it.text.ifBlank { "Connection error." } + "\n\n⚠ $streamError", isError = true) }
+                    updateMessage(assistant.id) {
+                        it.copy(
+                            text = it.text.ifBlank { "Connection error." } + "\n\n⚠ $streamError",
+                            isError = true,
+                            toolChips = it.toolChips.map { chip ->
+                                if (chip.status == ToolStatus.RUNNING) chip.copy(status = ToolStatus.ERROR) else chip
+                            }
+                        )
+                    }
                     _state.update { it.copy(statusLabel = "Error", error = streamError) }
                     _snackbar.emit(streamError)
                     break
                 }
 
-                // A blank id or name here means the provider's streaming tool-call chunks were
-                // malformed (a real quirk with some non-OpenAI-compatible endpoints) — NOT that
-                // no tool call happened. Silently dropping it made the loop think "no tools were
-                // called" and quietly end the turn, which is exactly the "why does it stop"
-                // symptom: frozen chips, no error text, no continuation. Falling back to a
-                // synthetic id/name instead keeps the call in the loop so it either succeeds or
-                // comes back as a clear "unsupported tool" error the model can see and retry from.
-                val toolCalls = calls.entries.mapIndexed { position, (index, c) ->
+                val sortedCalls = calls.entries.sortedBy { it.key }
+                val toolCalls = sortedCalls.mapIndexed { position, (index, c) ->
                     val id = c.id.ifBlank { "call_${index}_$position" }
                     val name = c.name.ifBlank { "unknown_tool" }
                     ToolCall(id, "function", FunctionCall(name, c.arguments.toString()))
@@ -540,15 +724,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     break
                 }
 
-                for (call in toolCalls) {
-                    val result = executeTool(engine, call, settings.capabilities)
-                    apiMessages.add(ChatMessage(role = "tool", content = result, toolCallId = call.id, name = call.function.name))
+                toolCalls.forEachIndexed { position, call ->
+                    val exec = executeTool(engine, call, settings.capabilities)
+                    apiMessages.add(ChatMessage(role = "tool", content = exec.result, toolCallId = call.id, name = call.function.name))
                     updateMessage(assistant.id) { msg ->
-                        msg.copy(toolChips = msg.toolChips.map { chip ->
-                            if (chip.toolName == call.function.name && chip.status == ToolStatus.RUNNING)
-                                chip.copy(status = if (result.startsWith("Error")) ToolStatus.ERROR else ToolStatus.DONE)
-                            else chip
-                        })
+                        val updatedChips = msg.toolChips.toMutableList()
+                        val targetIdx = if (position < updatedChips.size) position else updatedChips.indexOfFirst {
+                            it.toolName == call.function.name && it.status == ToolStatus.RUNNING
+                        }
+                        if (targetIdx >= 0) {
+                            val existing = updatedChips[targetIdx]
+                            val isErr = exec.result.startsWith("Error")
+                            val finalCode = exec.codeContent ?: existing.codePreview
+                            val finalLines = finalCode?.let { countLines(it) } ?: existing.lineCount
+                            updatedChips[targetIdx] = existing.copy(
+                                status = if (isErr) ToolStatus.ERROR else ToolStatus.DONE,
+                                detail = if (isErr) exec.result else existing.detail,
+                                codePreview = finalCode,
+                                lineCount = finalLines
+                            )
+                        }
+                        msg.copy(toolChips = updatedChips)
                     }
                 }
                 refreshWorkspace()
@@ -560,8 +756,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         } finally {
             client.close()
-            _state.update { it.copy(isAgentRunning = false) }
-            if (_state.value.statusLabel.startsWith("Running") || _state.value.statusLabel == "Thinking…") {
+            _state.update { current ->
+                current.copy(
+                    isAgentRunning = false,
+                    messages = current.messages.map { msg ->
+                        if (msg.isStreaming) msg.copy(isStreaming = false) else msg
+                    }
+                )
+            }
+            if (_state.value.statusLabel.startsWith("Running") ||
+                _state.value.statusLabel == "Thinking…" ||
+                _state.value.statusLabel.startsWith("Writing") ||
+                _state.value.statusLabel.startsWith("Reading") ||
+                _state.value.statusLabel.startsWith("Scanning") ||
+                _state.value.statusLabel.startsWith("Packaging")
+            ) {
                 _state.update { it.copy(statusLabel = "Idle") }
             }
             agentJob = null
@@ -569,34 +778,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun executeTool(engine: WorkspaceEngine, call: ToolCall, flags: CapabilityFlags): String {
+    private data class ToolExecOutcome(val result: String, val codeContent: String? = null)
+
+    private suspend fun executeTool(engine: WorkspaceEngine, call: ToolCall, flags: CapabilityFlags): ToolExecOutcome {
         val args = runCatching { JSONObject(call.function.arguments.ifBlank { "{}" }) }.getOrNull()
         return try {
             when (call.function.name) {
                 ToolRegistry.READ_FILE -> {
-                    if (!flags.fileReadWriteEnabled) return "Error: file access is disabled in Settings capability toggles"
-                    engine.readFile(args?.optString("path").orEmpty())
+                    if (!flags.fileReadWriteEnabled) return ToolExecOutcome("Error: file access is disabled in Settings capability toggles")
+                    val content = engine.readFile(args?.optString("path").orEmpty())
+                    val code = if (content.startsWith("Error")) null else content
+                    ToolExecOutcome(content, code)
                 }
                 ToolRegistry.WRITE_FILE -> {
-                    if (!flags.fileReadWriteEnabled) return "Error: file access is disabled in Settings capability toggles"
+                    if (!flags.fileReadWriteEnabled) return ToolExecOutcome("Error: file access is disabled in Settings capability toggles")
                     val path = args?.optString("path").orEmpty()
                     val content = args?.optString("content").orEmpty()
                     val result = engine.writeFile(path, content)
                     _state.update { it.copy(highlightedPath = path) }
-                    result
+                    ToolExecOutcome(result, content)
                 }
-                ToolRegistry.LIST_FILES -> engine.listFilesAsText(args?.optString("path").orEmpty())
+                ToolRegistry.LIST_FILES -> ToolExecOutcome(engine.listFilesAsText(args?.optString("path").orEmpty()))
                 ToolRegistry.ZIP_PROJECT -> {
-                    if (!flags.zipEnabled) return "Error: ZIP export is disabled in Settings capability toggles"
+                    if (!flags.zipEnabled) return ToolExecOutcome("Error: ZIP export is disabled in Settings capability toggles")
                     val name = args?.optString("archiveName")?.ifBlank { null } ?: "workspace"
                     val zip = engine.zipProject(name)
                     _state.update { it.copy(lastExportedZip = zip.absolutePath) }
-                    "Archive created at ${zip.name} (${zip.length()} bytes)"
+                    ToolExecOutcome("Archive created at ${zip.name} (${zip.length()} bytes)")
                 }
-                else -> "Error: unsupported tool ${call.function.name}"
+                else -> ToolExecOutcome("Error: unsupported tool ${call.function.name}")
             }
         } catch (e: Exception) {
-            "Error executing ${call.function.name}: ${e.message}"
+            ToolExecOutcome("Error executing ${call.function.name}: ${e.message}")
         }
     }
 
@@ -604,9 +817,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { state -> state.copy(messages = state.messages.map { if (it.id == id) transform(it) else it }) }
     }
 
-    private fun extractField(partialJson: String, field: String): String? {
-        val regex = Regex("\"$field\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)")
-        return regex.find(partialJson)?.groupValues?.get(1)?.replace("\\\"", "\"")
+    private fun countLines(text: String): Int =
+        if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+
+    /**
+     * Scans a partially-streamed JSON object string for `"<field>" : "..."` and decodes its
+     * string value even before the closing quote arrives, handling split escape sequences safely.
+     */
+    private fun extractPartialJsonString(partialJson: String, field: String): String? {
+        val keyRegex = Regex("\"${Regex.escape(field)}\"\\s*:\\s*\"")
+        val match = keyRegex.find(partialJson) ?: return null
+        var i = match.range.last + 1
+        val out = StringBuilder()
+        while (i < partialJson.length) {
+            val ch = partialJson[i]
+            if (ch == '"') {
+                return out.toString()
+            }
+            if (ch == '\\') {
+                if (i + 1 >= partialJson.length) break // trailing incomplete escape at end of chunk
+                when (val esc = partialJson[i + 1]) {
+                    'n' -> { out.append('\n'); i += 2 }
+                    'r' -> { i += 2 }
+                    't' -> { out.append('\t'); i += 2 }
+                    'b' -> { out.append('\b'); i += 2 }
+                    'f' -> { out.append('\u000C'); i += 2 }
+                    '"' -> { out.append('"'); i += 2 }
+                    '\\' -> { out.append('\\'); i += 2 }
+                    '/' -> { out.append('/'); i += 2 }
+                    'u' -> {
+                        if (i + 6 <= partialJson.length) {
+                            val hex = partialJson.substring(i + 2, i + 6)
+                            val code = hex.toIntOrNull(16)
+                            if (code != null) out.append(code.toChar())
+                            i += 6
+                        } else {
+                            break // incomplete \uXXXX at end of chunk
+                        }
+                    }
+                    else -> { out.append(esc); i += 2 }
+                }
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
     }
 
     private class MutablePendingCall {
@@ -618,11 +874,107 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Workspace ----------
 
     fun refreshWorkspace() {
+        val engine = workspaceEngine
+        viewModelScope.launch {
+            if (engine != null) {
+                val tree = runCatching { engine.fileTree() }.getOrNull()
+                val stats = runCatching { engine.stats() }.getOrNull()
+                if (tree != null) {
+                    _state.update { it.copy(fileTree = tree, workspaceStats = stats, projectFilePaths = flattenFiles(tree)) }
+                    analyzeActiveProjectHealth(tree, engine)
+                }
+            }
+            val inspectedId = _state.value.inspectedProjectId
+            if (inspectedId != null) {
+                val inspectedProj = _state.value.projects.find { it.id == inspectedId }
+                if (inspectedProj != null) {
+                    val inspectedTree = runCatching { engineFor(inspectedProj.source).fileTree() }.getOrNull()
+                    if (inspectedTree != null) {
+                        _state.update { it.copy(inspectedProjectTree = inspectedTree) }
+                    }
+                }
+            }
+            refreshAllProjectSummaries()
+        }
+    }
+
+    fun refreshActiveProjectHealth() {
         val engine = workspaceEngine ?: return
         viewModelScope.launch {
-            val tree = runCatching { engine.fileTree() }.getOrNull()
-            val stats = runCatching { engine.stats() }.getOrNull()
-            if (tree != null) _state.update { it.copy(fileTree = tree, workspaceStats = stats, projectFilePaths = flattenFiles(tree)) }
+            val tree = runCatching { engine.fileTree() }.getOrNull() ?: return@launch
+            analyzeActiveProjectHealth(tree, engine)
+        }
+    }
+
+    private suspend fun analyzeActiveProjectHealth(tree: FileNode, engine: WorkspaceEngine) {
+        _state.update { it.copy(isAnalyzingHealth = true) }
+        val summary = runCatching { ProjectHealthAnalyzer.analyzeHealth(tree, engine) }.getOrNull()
+        val activeId = _state.value.activeProject?.id
+        _state.update { current ->
+            val updatedTypes = if (activeId != null && summary != null) {
+                current.projectTypes + (activeId to summary.projectType)
+            } else {
+                current.projectTypes
+            }
+            current.copy(
+                activeProjectHealth = summary,
+                isAnalyzingHealth = false,
+                projectTypes = updatedTypes
+            )
+        }
+    }
+
+    fun refreshAllProjectSummaries() {
+        viewModelScope.launch {
+            val list = projectStore.list()
+            val summaries = linkedMapOf<String, WorkspaceStats>()
+            val types = linkedMapOf<String, ProjectType>()
+            for (proj in list) {
+                val eng = engineFor(proj.source)
+                val st = runCatching { eng.stats() }.getOrNull()
+                if (st != null) summaries[proj.id] = st
+                val tree = runCatching { eng.fileTree() }.getOrNull()
+                if (tree != null) {
+                    types[proj.id] = runCatching { ProjectHealthAnalyzer.detectProjectType(tree, eng) }
+                        .getOrDefault(ProjectType.GENERAL)
+                }
+            }
+            _state.update { it.copy(projects = list, projectSummaries = summaries, projectTypes = types) }
+        }
+    }
+
+    fun openWorkspaceProject(projectId: String) {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return
+        _state.update {
+            it.copy(
+                inspectedProjectId = projectId,
+                inspectedFolderPath = "",
+                selectedFile = null,
+                selectedFileContent = ""
+            )
+        }
+        viewModelScope.launch {
+            val tree = runCatching { engineFor(proj.source).fileTree() }.getOrNull()
+            if (tree != null) {
+                _state.update { it.copy(inspectedProjectTree = tree) }
+            }
+            refreshAllProjectSummaries()
+        }
+    }
+
+    fun navigateWorkspaceFolder(folderPath: String) {
+        _state.update { it.copy(inspectedFolderPath = folderPath) }
+    }
+
+    fun exitWorkspaceProject() {
+        _state.update {
+            it.copy(
+                inspectedProjectId = null,
+                inspectedFolderPath = "",
+                inspectedProjectTree = null,
+                selectedFile = null,
+                selectedFileContent = ""
+            )
         }
     }
 
@@ -638,29 +990,65 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(selectedFile = null, selectedFileContent = "") }
     }
 
-    fun renameFile(path: String, newName: String) {
-        val engine = workspaceEngine ?: return
+    suspend fun readProjectFile(projectId: String, path: String): String {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return "Project not found."
+        return runCatching { engineFor(proj.source).readFile(path) }
+            .getOrElse { "Error reading file: ${it.message}" }
+    }
+
+    fun createFileInProject(projectId: String, relativePath: String, content: String = "") {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return
+        val clean = relativePath.trim().trimStart('/')
+        if (clean.isBlank()) return
         viewModelScope.launch {
-            val result = runCatching { engine.renameFile(path, newName) }.getOrElse { "Error: ${it.message}" }
+            val result = runCatching { engineFor(proj.source).writeFile(clean, content) }
+                .getOrElse { "Error: ${it.message}" }
+            _snackbar.emit(result)
+            refreshWorkspace()
+        }
+    }
+
+    fun renameFile(path: String, newName: String) {
+        val targetId = _state.value.inspectedProjectId ?: _state.value.activeProject?.id ?: return
+        renameInProject(targetId, path, newName)
+    }
+
+    fun renameInProject(projectId: String, path: String, newName: String) {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return
+        viewModelScope.launch {
+            val result = runCatching { engineFor(proj.source).renameFile(path, newName) }
+                .getOrElse { "Error: ${it.message}" }
             _snackbar.emit(result)
             refreshWorkspace()
         }
     }
 
     fun deleteFile(path: String) {
-        val engine = workspaceEngine ?: return
+        val targetId = _state.value.inspectedProjectId ?: _state.value.activeProject?.id ?: return
+        deleteInProject(targetId, path)
+    }
+
+    fun deleteInProject(projectId: String, path: String) {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return
         viewModelScope.launch {
-            val result = runCatching { engine.deleteFile(path) }.getOrElse { "Error: ${it.message}" }
+            val result = runCatching { engineFor(proj.source).deleteFile(path) }
+                .getOrElse { "Error: ${it.message}" }
             _snackbar.emit(result)
             refreshWorkspace()
         }
     }
 
     fun zipWorkspace() {
-        val engine = workspaceEngine ?: return
+        val targetId = _state.value.inspectedProjectId ?: _state.value.activeProject?.id ?: return
+        zipProjectById(targetId)
+    }
+
+    fun zipProjectById(projectId: String) {
+        val proj = _state.value.projects.find { it.id == projectId } ?: return
         viewModelScope.launch {
             try {
-                val zip = engine.zipProject("export_${System.currentTimeMillis()}")
+                val safeProjName = proj.name.trim().replace(Regex("[^A-Za-z0-9_\\-]"), "_").ifBlank { "project" }
+                val zip = engineFor(proj.source).zipProject("${safeProjName}_${System.currentTimeMillis()}")
                 _state.update { it.copy(lastExportedZip = zip.absolutePath) }
                 _snackbar.emit("ZIP ready: ${zip.name}")
             } catch (e: Exception) {
@@ -675,57 +1063,258 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return runCatching { engine.readFile(path) }.getOrElse { "Error reading file: ${it.message}" }
     }
 
-    // ---------- Organizer (paste-a-whole-project mode) ----------
+    // ---------- Organizer (Reorganize Project & Import Dump) ----------
 
-    fun organizeDump(rawDump: String) {
+    fun setOrganizerMode(mode: OrganizerMode) {
+        _state.update { it.copy(organizerMode = mode) }
+    }
+
+    fun clearOrganizer() {
+        if (_state.value.organizerRunning) return
+        _state.update {
+            it.copy(
+                organizerLog = emptyList(),
+                organizerPhase = OrganizerPhase.IDLE,
+                organizerThinkingChars = 0,
+                organizerResultSummary = null,
+                organizerStatusLabel = "Idle",
+                organizerMessages = emptyList(),
+                organizerDumpChips = emptyList(),
+                organizerStats = OrganizerStats()
+            )
+        }
+    }
+
+    fun stopOrganizer() {
+        organizerJob?.cancel()
+        organizerJob = null
+        _state.update { current ->
+            current.copy(
+                organizerRunning = false,
+                organizerPhase = if (current.organizerMessages.isNotEmpty() || current.organizerLog.isNotEmpty()) OrganizerPhase.FAILED else OrganizerPhase.IDLE,
+                organizerStatusLabel = "Stopped",
+                organizerResultSummary = "Stopped by user.",
+                organizerMessages = current.organizerMessages.map { msg ->
+                    if (msg.isStreaming || msg.toolChips.any { it.status == ToolStatus.RUNNING }) {
+                        msg.copy(
+                            isStreaming = false,
+                            toolChips = msg.toolChips.map { chip ->
+                                if (chip.status == ToolStatus.RUNNING) chip.copy(status = ToolStatus.ERROR, detail = "Stopped") else chip
+                            }
+                        )
+                    } else msg
+                }
+            )
+        }
+    }
+
+    fun reorganizeProject(strategyGoal: String) {
         val providerProfile = _state.value.activeProviderProfile
-        val engine = workspaceEngine ?: return
+        val project = _state.value.activeProject
+        val engine = workspaceEngine
+        if (project == null || engine == null) {
+            viewModelScope.launch { _snackbar.emit("Pick a project first.") }
+            openProjectPicker()
+            return
+        }
+        if (providerProfile == null) {
+            viewModelScope.launch { _snackbar.emit("Add or pick a provider first.") }
+            openProviderPicker()
+            return
+        }
+        if (_state.value.organizerRunning) return
+
+        val settings = _state.value.settings
+        _state.update {
+            it.copy(
+                organizerMode = OrganizerMode.REORGANIZE,
+                organizerRunning = true,
+                organizerPhase = OrganizerPhase.THINKING,
+                organizerStatusLabel = "Scanning structure…",
+                organizerMessages = emptyList(),
+                organizerStats = OrganizerStats(),
+                organizerResultSummary = null
+            )
+        }
+
+        organizerJob = viewModelScope.launch {
+            try {
+                ProjectReorganizerEngine(providerProfile.toConfig())
+                    .reorganize(
+                        project = project,
+                        workspace = engine,
+                        strategyGoal = strategyGoal,
+                        temperature = (settings?.temperature ?: 0.2f).toDouble(),
+                        maxTokens = settings?.maxOutputTokens ?: 8192
+                    )
+                    .collect { event ->
+                        when (event) {
+                            is ProjectReorganizerEngine.Event.StepAdded -> {
+                                _state.update { it.copy(organizerMessages = it.organizerMessages + event.message) }
+                            }
+                            is ProjectReorganizerEngine.Event.StepUpdated -> {
+                                _state.update { current ->
+                                    current.copy(
+                                        organizerMessages = current.organizerMessages.map { m ->
+                                            if (m.id == event.messageId) event.transform(m) else m
+                                        }
+                                    )
+                                }
+                            }
+                            is ProjectReorganizerEngine.Event.StatsUpdated -> {
+                                val nextPhase = if (event.filesWritten > 0 || event.filesMoved > 0 || event.filesDeleted > 0) {
+                                    OrganizerPhase.WRITING
+                                } else {
+                                    OrganizerPhase.THINKING
+                                }
+                                _state.update {
+                                    it.copy(
+                                        organizerPhase = nextPhase,
+                                        organizerStatusLabel = event.phaseLabel,
+                                        organizerStats = OrganizerStats(
+                                            filesRead = event.filesRead,
+                                            filesWritten = event.filesWritten,
+                                            filesMoved = event.filesMoved,
+                                            filesDeleted = event.filesDeleted
+                                        )
+                                    )
+                                }
+                            }
+                            is ProjectReorganizerEngine.Event.Failed -> {
+                                _state.update {
+                                    it.copy(
+                                        organizerRunning = false,
+                                        organizerPhase = OrganizerPhase.FAILED,
+                                        organizerStatusLabel = "Failed",
+                                        organizerResultSummary = event.message
+                                    )
+                                }
+                                _snackbar.emit(event.message)
+                            }
+                            is ProjectReorganizerEngine.Event.Completed -> {
+                                _state.update {
+                                    it.copy(
+                                        organizerRunning = false,
+                                        organizerPhase = OrganizerPhase.DONE,
+                                        organizerStatusLabel = "Complete",
+                                        organizerResultSummary = event.summary
+                                    )
+                                }
+                                refreshWorkspace()
+                            }
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _state.update { current ->
+                    current.copy(
+                        organizerRunning = false,
+                        organizerMessages = current.organizerMessages.map { m -> if (m.isStreaming) m.copy(isStreaming = false) else m }
+                    )
+                }
+                organizerJob = null
+            }
+        }
+    }
+
+    fun organizeDump(rawDump: String, createNewProject: Boolean = false, newProjectName: String = "") {
+        val providerProfile = _state.value.activeProviderProfile
         if (providerProfile == null) {
             viewModelScope.launch { _snackbar.emit("Add or pick a provider first.") }
             openProviderPicker()
             return
         }
         if (rawDump.isBlank() || _state.value.organizerRunning) return
+
         _state.update {
             it.copy(
-                organizerRunning = true, organizerLog = emptyList(), organizerPhase = OrganizerPhase.THINKING,
-                organizerThinkingChars = 0, organizerResultSummary = null
+                organizerMode = OrganizerMode.IMPORT_DUMP,
+                organizerRunning = true,
+                organizerLog = emptyList(),
+                organizerDumpChips = emptyList(),
+                organizerPhase = OrganizerPhase.THINKING,
+                organizerThinkingChars = 0,
+                organizerStatusLabel = "Analyzing pasted source…",
+                organizerResultSummary = null
             )
         }
-        viewModelScope.launch {
-            ProjectDumpEngine(providerProfile.toConfig()).organize(rawDump, engine).collect { progress ->
-                when (progress) {
-                    is ProjectDumpEngine.Progress.Thinking ->
-                        _state.update { it.copy(organizerThinkingChars = progress.charsReceived) }
-                    is ProjectDumpEngine.Progress.Parsed ->
-                        _state.update {
-                            it.copy(
-                                organizerPhase = OrganizerPhase.WRITING,
-                                organizerLog = listOf(LogLine("Found ${progress.fileCount} files for project \"${progress.projectName}\" — writing…"))
-                            )
-                        }
-                    is ProjectDumpEngine.Progress.Writing ->
-                        _state.update { it.copy(organizerLog = it.organizerLog + progress.log) }
-                    is ProjectDumpEngine.Progress.Failed -> {
-                        _state.update {
-                            it.copy(
-                                organizerLog = it.organizerLog + LogLine(progress.message, isError = true),
-                                organizerRunning = false, organizerPhase = OrganizerPhase.FAILED
-                            )
-                        }
-                        _snackbar.emit(progress.message)
-                    }
-                    ProjectDumpEngine.Progress.Done -> {
-                        val fileCount = _state.value.organizerLog.count { !it.isError && it.text.startsWith("Wrote ") }
-                        _state.update {
-                            it.copy(
-                                organizerRunning = false, organizerPhase = OrganizerPhase.DONE,
-                                organizerResultSummary = "Organized $fileCount file${if (fileCount == 1) "" else "s"} into the active project."
-                            )
-                        }
-                        refreshWorkspace()
+
+        organizerJob = viewModelScope.launch {
+            try {
+                val targetProject = if (createNewProject) {
+                    val created = projectStore.createSandbox(newProjectName.ifBlank { "Imported Project" })
+                    selectProject(created)
+                    created
+                } else {
+                    _state.value.activeProject ?: run {
+                        val created = projectStore.createSandbox("My Sandbox")
+                        selectProject(created)
+                        created
                     }
                 }
+                val targetEngine = engineFor(targetProject.source)
+
+                ProjectDumpEngine(providerProfile.toConfig())
+                    .organize(
+                        rawDump = rawDump,
+                        workspace = targetEngine,
+                        nestInProjectSubfolder = !createNewProject
+                    )
+                    .collect { progress ->
+                        when (progress) {
+                            is ProjectDumpEngine.Progress.Thinking ->
+                                _state.update {
+                                    it.copy(
+                                        organizerThinkingChars = progress.charsReceived,
+                                        organizerStatusLabel = "Structuring files…"
+                                    )
+                                }
+                            is ProjectDumpEngine.Progress.Parsed ->
+                                _state.update {
+                                    it.copy(
+                                        organizerPhase = OrganizerPhase.WRITING,
+                                        organizerStatusLabel = "Writing ${progress.fileCount} files…",
+                                        organizerLog = listOf(LogLine("Found ${progress.fileCount} files for \"${progress.projectName}\" — writing…"))
+                                    )
+                                }
+                            is ProjectDumpEngine.Progress.Writing ->
+                                _state.update { current ->
+                                    current.copy(
+                                        organizerLog = current.organizerLog + progress.log,
+                                        organizerDumpChips = if (progress.chip != null) current.organizerDumpChips + progress.chip else current.organizerDumpChips
+                                    )
+                                }
+                            is ProjectDumpEngine.Progress.Failed -> {
+                                _state.update {
+                                    it.copy(
+                                        organizerLog = it.organizerLog + LogLine(progress.message, isError = true),
+                                        organizerRunning = false,
+                                        organizerPhase = OrganizerPhase.FAILED,
+                                        organizerStatusLabel = "Failed",
+                                        organizerResultSummary = progress.message
+                                    )
+                                }
+                                _snackbar.emit(progress.message)
+                            }
+                            is ProjectDumpEngine.Progress.Done -> {
+                                _state.update {
+                                    it.copy(
+                                        organizerRunning = false,
+                                        organizerPhase = OrganizerPhase.DONE,
+                                        organizerStatusLabel = "Complete",
+                                        organizerResultSummary = "Organized ${progress.filesWritten} file${if (progress.filesWritten == 1) "" else "s"} into \"${targetProject.name}\"."
+                                    )
+                                }
+                                refreshWorkspace()
+                            }
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _state.update { it.copy(organizerRunning = false) }
+                organizerJob = null
             }
         }
     }

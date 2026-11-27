@@ -8,11 +8,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chat
@@ -21,15 +27,19 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -38,6 +48,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -187,36 +201,92 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
             modifier = Modifier.imePadding(), // keeps the chat input bar (and message list) above the keyboard
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    title = { Text("Nexus Forge") },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Chat history")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        scrolledContainerColor = MaterialTheme.colorScheme.background
-                    ),
-                    actions = {
-                        if (state.currentTab == AppTab.CHAT) {
-                            IconButton(onClick = { viewModel.newChat() }) {
-                                Icon(Icons.Default.Add, contentDescription = "New chat")
+                Column {
+                    TopAppBar(
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Terminal,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(5.dp).size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Nexus Forge",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "Chat history")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            scrolledContainerColor = MaterialTheme.colorScheme.background
+                        ),
+                        actions = {
+                            state.activeProject?.let { proj ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(20.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .padding(end = if (state.currentTab == AppTab.CHAT) 2.dp else 10.dp)
+                                        .clickable(onClick = viewModel::openProjectPicker)
+                                ) {
+                                    Text(
+                                        text = proj.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (state.currentTab == AppTab.CHAT) {
+                                IconButton(onClick = { viewModel.newChat() }) {
+                                    Icon(Icons.Default.Add, contentDescription = "New chat")
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                }
             },
             bottomBar = {
                 if (!isWide) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
-                        tabs.forEach { (tab, icon) ->
-                            NavigationBarItem(
-                                selected = state.currentTab == tab,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = { Icon(icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) }
-                            )
+                    Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
+                            tabs.forEach { (tab, icon) ->
+                                NavigationBarItem(
+                                    selected = state.currentTab == tab,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    icon = { Icon(icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -230,7 +300,14 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                                 selected = state.currentTab == tab,
                                 onClick = { viewModel.selectTab(tab) },
                                 icon = { Icon(icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) }
+                                label = { Text(tab.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
@@ -241,6 +318,12 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                         Row(Modifier.weight(0.58f)) {
                             ChatScreen(
                                 state = state, onSend = viewModel::sendMessage, onStop = viewModel::stopAgent,
+                                onRetryTurn = viewModel::retryTurn,
+                                onReadWorkspaceFile = viewModel::readFileContent,
+                                onOpenWorkspace = {
+                                    state.activeProject?.id?.let(viewModel::openWorkspaceProject)
+                                    viewModel.selectTab(AppTab.WORKSPACE)
+                                },
                                 onOpenProjectPicker = viewModel::openProjectPicker,
                                 onOpenProviderPicker = viewModel::openProviderPicker,
                                 onOpenFileTree = viewModel::openFileTreeSheet
@@ -250,11 +333,19 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                             WorkspaceScreen(
                                 state = state,
                                 onRefresh = viewModel::refreshWorkspace,
-                                onOpenFile = viewModel::openFile,
-                                onClosePreview = viewModel::closeFilePreview,
-                                onRename = viewModel::renameFile,
-                                onDelete = viewModel::deleteFile,
-                                onZip = viewModel::zipWorkspace
+                                onOpenProject = viewModel::openWorkspaceProject,
+                                onNavigateFolder = viewModel::navigateWorkspaceFolder,
+                                onExitProject = viewModel::exitWorkspaceProject,
+                                onActivateProject = { project -> viewModel.selectProject(project) },
+                                onCreateSandboxProject = viewModel::createSandboxProject,
+                                onAttachFolder = { folderPicker.launch(null) },
+                                onRenameProject = viewModel::renameProject,
+                                onDeleteProject = viewModel::deleteProject,
+                                onCreateFile = { projectId, path -> viewModel.createFileInProject(projectId, path) },
+                                onReadProjectFile = viewModel::readProjectFile,
+                                onRenameItem = viewModel::renameInProject,
+                                onDeleteItem = viewModel::deleteInProject,
+                                onZipProject = viewModel::zipProjectById
                             )
                         }
                     }
@@ -263,6 +354,12 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                         when (state.currentTab) {
                             AppTab.CHAT -> ChatScreen(
                                 state = state, onSend = viewModel::sendMessage, onStop = viewModel::stopAgent,
+                                onRetryTurn = viewModel::retryTurn,
+                                onReadWorkspaceFile = viewModel::readFileContent,
+                                onOpenWorkspace = {
+                                    state.activeProject?.id?.let(viewModel::openWorkspaceProject)
+                                    viewModel.selectTab(AppTab.WORKSPACE)
+                                },
                                 onOpenProjectPicker = viewModel::openProjectPicker,
                                 onOpenProviderPicker = viewModel::openProviderPicker,
                                 onOpenFileTree = viewModel::openFileTreeSheet
@@ -270,17 +367,35 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                             AppTab.WORKSPACE -> WorkspaceScreen(
                                 state = state,
                                 onRefresh = viewModel::refreshWorkspace,
-                                onOpenFile = viewModel::openFile,
-                                onClosePreview = viewModel::closeFilePreview,
-                                onRename = viewModel::renameFile,
-                                onDelete = viewModel::deleteFile,
-                                onZip = viewModel::zipWorkspace
+                                onOpenProject = viewModel::openWorkspaceProject,
+                                onNavigateFolder = viewModel::navigateWorkspaceFolder,
+                                onExitProject = viewModel::exitWorkspaceProject,
+                                onActivateProject = { project -> viewModel.selectProject(project) },
+                                onCreateSandboxProject = viewModel::createSandboxProject,
+                                onAttachFolder = { folderPicker.launch(null) },
+                                onRenameProject = viewModel::renameProject,
+                                onDeleteProject = viewModel::deleteProject,
+                                onCreateFile = { projectId, path -> viewModel.createFileInProject(projectId, path) },
+                                onReadProjectFile = viewModel::readProjectFile,
+                                onRenameItem = viewModel::renameInProject,
+                                onDeleteItem = viewModel::deleteInProject,
+                                onZipProject = viewModel::zipProjectById
                             )
                             AppTab.ORGANIZER -> OrganizerScreen(
-                                log = state.organizerLog, phase = state.organizerPhase,
-                                thinkingChars = state.organizerThinkingChars, resultSummary = state.organizerResultSummary,
-                                isRunning = state.organizerRunning,
-                                onOrganize = viewModel::organizeDump, onViewWorkspace = { viewModel.selectTab(AppTab.WORKSPACE) }
+                                state = state,
+                                onSelectMode = viewModel::setOrganizerMode,
+                                onOpenProjectPicker = viewModel::openProjectPicker,
+                                onOpenProviderPicker = viewModel::openProviderPicker,
+                                onReorganizeProject = viewModel::reorganizeProject,
+                                onOrganizeDump = viewModel::organizeDump,
+                                onStop = viewModel::stopOrganizer,
+                                onClear = viewModel::clearOrganizer,
+                                onViewProjectInWorkspace = {
+                                    state.activeProject?.id?.let(viewModel::openWorkspaceProject)
+                                    viewModel.selectTab(AppTab.WORKSPACE)
+                                },
+                                onReadWorkspaceFile = viewModel::readFileContent,
+                                onRefreshHealth = viewModel::refreshActiveProjectHealth
                             )
                             AppTab.HISTORY -> HistoryScreen(
                                 sessions = state.sessionSummaries, onOpen = viewModel::loadSession, onDelete = viewModel::deleteSession
@@ -310,6 +425,8 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
         ProjectPickerSheet(
             projects = state.projects,
             activeProjectId = state.activeProject?.id,
+            projectSummaries = state.projectSummaries,
+            projectTypes = state.projectTypes,
             onSelect = { project -> viewModel.selectProject(project) },
             onCreateSandbox = viewModel::createSandboxProject,
             onAttachFolder = { folderPicker.launch(null) },

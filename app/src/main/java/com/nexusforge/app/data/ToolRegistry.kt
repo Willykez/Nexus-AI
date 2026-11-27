@@ -17,6 +17,8 @@ object ToolRegistry {
     const val WRITE_FILE = "write_file"
     const val LIST_FILES = "list_files"
     const val ZIP_PROJECT = "zip_project"
+    const val MOVE_FILE = "move_file"
+    const val DELETE_FILE = "delete_file"
 
     private fun schema(properties: Map<String, String>, required: List<String>): JsonObject = buildJsonObject {
         put("type", "object")
@@ -54,6 +56,19 @@ object ToolRegistry {
         schema(mapOf("archiveName" to "Optional archive base name, without extension."), emptyList())
     ))
 
+    private val moveFileTool = Tool(function = FunctionDescription(
+        MOVE_FILE, "Move or rename a file within the project without changing its content. Creates parent directories automatically.",
+        schema(mapOf(
+            "fromPath" to "Current relative path of the file.",
+            "toPath" to "New relative path of the file."
+        ), listOf("fromPath", "toPath"))
+    ))
+
+    private val deleteFileTool = Tool(function = FunctionDescription(
+        DELETE_FILE, "Delete an obsolete or relocated file from the project.",
+        schema(mapOf("path" to "Relative path of the file to delete."), listOf("path"))
+    ))
+
     /** Tools actually offered to the model this turn, respecting the user's capability toggles. */
     fun activeTools(flags: CapabilityFlags): List<Tool> = buildList {
         if (flags.fileReadWriteEnabled) {
@@ -63,6 +78,15 @@ object ToolRegistry {
         add(listFilesTool) // read-only listing is always available — there's nothing unsafe about it
         if (flags.zipEnabled) add(zipProjectTool)
     }
+
+    /** Tools offered to the Organizer agent when restructuring an existing project. */
+    fun organizerTools(): List<Tool> = listOf(
+        listFilesTool,
+        readFileTool,
+        writeFileTool,
+        moveFileTool,
+        deleteFileTool
+    )
 
     fun systemPrompt(flags: CapabilityFlags, projectSource: ProjectSource): String {
         val toolNames = activeTools(flags).joinToString(", ") { it.function.name }
@@ -83,6 +107,30 @@ object ToolRegistry {
             another message, narrating briefly as you go. After tool calls finish, summarize what changed in plain
             language — no raw JSON or tool names in your final prose.
             Available tools: $toolNames.
+        """.trimIndent()
+    }
+
+    fun organizerSystemPrompt(projectName: String, projectSource: ProjectSource): String {
+        val sourceNote = when (projectSource) {
+            is ProjectSource.Sandbox -> "This is a private sandbox project named \"$projectName\"."
+            is ProjectSource.AttachedFolder -> "This is a REAL attached folder named \"${projectSource.displayName}\" — be careful to preserve all working code."
+        }
+        return """
+            You are Nexus Organizer, an expert software architect and coding agent. $sourceNote
+            Your mission is to inspect, understand, and cleanly reorganize the project's directory and file structure so the codebase is modular, readable, and easy to navigate.
+
+            Follow this strict workflow:
+            1. First, call `list_files` to see the complete current project layout.
+            2. Call `read_file` on the files in the project to understand their language, packages, imports, responsibilities, and coupling before moving or editing anything.
+            3. Briefly state the structural issues you found and your reorganization plan in 2-4 concise bullet points.
+            4. Reorganize the files carefully:
+               - Use `move_file` when relocating a file cleanly without needing content edits.
+               - Use `write_file` (with FULL file content, updating package names, imports, or splitting oversized files cleanly) followed by `delete_file` on the old obsolete path when files are moved/split.
+               - Never delete a file before its replacement is written.
+               - Never leave duplicate stale copies behind after moving files.
+            5. At the end, summarize the improved structure clearly in plain prose.
+
+            All paths are relative to the project root (no leading "/" or "..").
         """.trimIndent()
     }
 }

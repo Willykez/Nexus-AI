@@ -1,6 +1,10 @@
 package com.nexusforge.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,8 +12,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,16 +25,20 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,17 +55,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nexusforge.app.data.ProjectSource
 import com.nexusforge.app.data.SettingsStore
-import com.nexusforge.app.ui.components.ChatBubble
+import com.nexusforge.app.data.ToolChip
+import com.nexusforge.app.data.UiChatMessage
+import com.nexusforge.app.ui.components.AgentTurnBubble
 import com.nexusforge.app.ui.components.ChatInputBar
+import com.nexusforge.app.ui.components.CodeViewerDialog
+import com.nexusforge.app.ui.components.CodeViewerPayload
 import com.nexusforge.app.ui.components.MentionPopup
 import com.nexusforge.app.ui.components.ProviderBadge
+import com.nexusforge.app.ui.components.UserChatBubble
+import com.nexusforge.app.ui.theme.AccentAmber
+import com.nexusforge.app.ui.theme.AccentForge
 import com.nexusforge.app.viewmodel.AppUiState
 import kotlinx.coroutines.launch
 
@@ -64,17 +87,53 @@ private val HERO_SUGGESTIONS = listOf(
     HeroSuggestion(Icons.Default.Search, "Explain the codebase", "Map structure & patterns", "Explain the architecture of this project and suggest improvements"),
     HeroSuggestion(Icons.Default.AutoAwesome, "Write a function", "Clean, tested code", "Write a well-typed, production-ready function that parses nested JSON safely"),
     HeroSuggestion(Icons.Default.BugReport, "Fix a bug", "Root-cause analysis", "Find and fix the bug in this code, and explain the root cause"),
-    HeroSuggestion(Icons.Default.Edit, "Draft an issue", "Well-structured & actionable", "Draft a well-structured issue for a bug I need to describe")
+    HeroSuggestion(Icons.Default.Edit, "Scaffold a feature", "Multi-file agent build", "Create the files needed for a clean modular feature in this project")
 )
 
 private data class QuickChip(val label: String, val prompt: String)
 
 private val QUICK_CHIPS = listOf(
-    QuickChip("🐞 Debug", "Debug the following code. Find the root cause and give a minimal fix: "),
-    QuickChip("🤖 Agent", "Act as an autonomous coding agent. Break this task into steps and execute: "),
-    QuickChip("📝 Write code", "Write clean, production-ready code for: "),
-    QuickChip("⑂ Explain", "Explain how this works, step by step: ")
+    QuickChip("Debug", "Debug the following code. Find the root cause and give a minimal fix: "),
+    QuickChip("Agent build", "Act as an autonomous coding agent. Break this task into steps and execute: "),
+    QuickChip("Write code", "Write clean, production-ready code for: "),
+    QuickChip("Explain", "Explain how this works, step by step: ")
 )
+
+private sealed class ChatTurn {
+    abstract val key: String
+
+    data class User(val message: UiChatMessage) : ChatTurn() {
+        override val key: String = "user_${message.id}"
+    }
+
+    data class Agent(val steps: List<UiChatMessage>) : ChatTurn() {
+        override val key: String = "agent_${steps.first().id}"
+    }
+}
+
+private fun groupMessagesIntoTurns(messages: List<UiChatMessage>): List<ChatTurn> {
+    if (messages.isEmpty()) return emptyList()
+    val turns = mutableListOf<ChatTurn>()
+    val pendingAgentSteps = mutableListOf<UiChatMessage>()
+
+    fun flushAgent() {
+        if (pendingAgentSteps.isNotEmpty()) {
+            turns.add(ChatTurn.Agent(pendingAgentSteps.toList()))
+            pendingAgentSteps.clear()
+        }
+    }
+
+    for (msg in messages) {
+        if (msg.role == "user") {
+            flushAgent()
+            turns.add(ChatTurn.User(msg))
+        } else {
+            pendingAgentSteps.add(msg)
+        }
+    }
+    flushAgent()
+    return turns
+}
 
 /** Where an active "@" mention starts and what's been typed after it, or null if none is active. */
 private data class MentionState(val atIndex: Int, val query: String)
@@ -96,17 +155,34 @@ fun ChatScreen(
     state: AppUiState,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onRetryTurn: (String?) -> Unit = {},
+    onReadWorkspaceFile: suspend (String) -> String = { "" },
+    onOpenWorkspace: () -> Unit = {},
     onOpenProjectPicker: () -> Unit,
     onOpenProviderPicker: () -> Unit,
     onOpenFileTree: () -> Unit
 ) {
     var draft by remember { mutableStateOf(TextFieldValue("")) }
+    var codeViewerPayload by remember { mutableStateOf<CodeViewerPayload?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text) {
-        if (state.messages.isNotEmpty()) {
-            scope.launch { listState.animateScrollToItem(state.messages.size - 1) }
+    val turns = remember(state.messages) { groupMessagesIntoTurns(state.messages) }
+
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+        }
+    }
+
+    val lastMsg = state.messages.lastOrNull()
+    val lastLiveCodeLen = lastMsg?.toolChips?.lastOrNull()?.codePreview?.length ?: 0
+
+    LaunchedEffect(turns.size, lastMsg?.text?.length, lastLiveCodeLen) {
+        if (turns.isNotEmpty() && isNearBottom) {
+            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
         }
     }
 
@@ -123,30 +199,153 @@ fun ChatScreen(
         draft = TextFieldValue(newText, TextRange(newCursor))
     }
 
+    fun openExpandedMarkdownCode(language: String?, code: String) {
+        codeViewerPayload = CodeViewerPayload(
+            title = language?.takeIf { it.isNotBlank() }?.let { "${it.uppercase()} Snippet" } ?: "Code Snippet",
+            language = language,
+            code = code
+        )
+    }
+
+    fun openExpandedToolChip(chip: ToolChip) {
+        val path = chip.path
+        val lang = path?.substringAfterLast('.', "")?.ifBlank { null }
+        val title = path ?: chip.toolName
+        val existingCode = chip.codePreview
+        if (!existingCode.isNullOrBlank()) {
+            codeViewerPayload = CodeViewerPayload(title = title, language = lang, code = existingCode)
+        } else if (!path.isNullOrBlank()) {
+            codeViewerPayload = CodeViewerPayload(title = title, language = lang, isLoading = true)
+            scope.launch {
+                val loaded = onReadWorkspaceFile(path)
+                codeViewerPayload = CodeViewerPayload(title = title, language = lang, code = loaded)
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         if (state.messages.isEmpty()) {
-            EmptyChatHint(modifier = Modifier.weight(1f), onSuggestionSelected = { draft = TextFieldValue(it, TextRange(it.length)) })
+            EmptyChatHint(
+                projectName = state.activeProject?.name,
+                providerName = state.activeProviderProfile?.let { "${it.name} · ${it.model}" },
+                modifier = Modifier.weight(1f),
+                onSuggestionSelected = { draft = TextFieldValue(it, TextRange(it.length)) }
+            )
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                items(state.messages, key = { it.id }) { message ->
-                    ChatBubble(
-                        role = message.role,
-                        text = message.text,
-                        toolChips = message.toolChips,
-                        isStreaming = message.isStreaming,
-                        isError = message.isError
-                    )
-                }
-                if (state.isAgentRunning) {
-                    item {
-                        Box(Modifier.padding(start = 4.dp)) {
+            Box(Modifier.weight(1f).fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(turns, key = { it.key }) { turn ->
+                        when (turn) {
+                            is ChatTurn.User -> UserChatBubble(
+                                message = turn.message,
+                                onExpandCode = ::openExpandedMarkdownCode
+                            )
+                            is ChatTurn.Agent -> AgentTurnBubble(
+                                steps = turn.steps,
+                                activeModelFallback = state.activeProviderProfile?.model,
+                                isAgentRunning = state.isAgentRunning,
+                                onRetryTurn = { anchorId -> onRetryTurn(anchorId) },
+                                onExpandCode = ::openExpandedMarkdownCode,
+                                onExpandToolChip = ::openExpandedToolChip,
+                                onOpenWorkspace = onOpenWorkspace
+                            )
+                        }
+                    }
+
+                    // If the session ends on a user prompt (e.g. stopped/failed before any assistant
+                    // message was rendered), provide an immediate Retry card at the end of the session.
+                    if (!state.isAgentRunning && state.messages.lastOrNull()?.role == "user") {
+                        item(key = "orphan_retry_footer") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "No response yet for your last message.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .clickable { onRetryTurn(null) }
+                                            .testTag("session_retry_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = "Retry",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                "Retry",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.isAgentRunning) {
+                        item(key = "agent_status_row") {
                             StatusRow(state.statusLabel)
                         }
+                    }
+                }
+
+                // Floating Jump-to-latest pill when scrolled up
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isNearBottom && turns.size > 1,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 10.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .clickable {
+                                scope.launch {
+                                    listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                                }
+                            }
+                            .testTag("scroll_to_bottom_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowDownward,
+                            contentDescription = "Scroll to latest",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(10.dp).size(18.dp)
+                        )
                     }
                 }
             }
@@ -178,11 +377,18 @@ fun ChatScreen(
                         isAttached = state.activeProject?.source is ProjectSource.AttachedFolder,
                         onClick = onOpenProjectPicker
                     )
-                    IconButton(onClick = onOpenFileTree, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onOpenFileTree, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.AccountTree, contentDescription = "Project files", modifier = Modifier.size(18.dp))
                     }
                 }
             }
+        )
+    }
+
+    codeViewerPayload?.let { payload ->
+        CodeViewerDialog(
+            payload = payload,
+            onDismiss = { codeViewerPayload = null }
         )
     }
 }
@@ -190,7 +396,10 @@ fun ChatScreen(
 @Composable
 private fun QuickChipsRow(onPick: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         for (chip in QUICK_CHIPS) {
@@ -235,29 +444,89 @@ private fun ProjectChip(name: String, isAttached: Boolean, onClick: () -> Unit) 
 
 @Composable
 private fun StatusRow(label: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
     ) {
-        CircularProgressIndicator(modifier = Modifier.padding(2.dp).size(14.dp), strokeWidth = 2.dp)
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
 @Composable
-private fun EmptyChatHint(modifier: Modifier = Modifier, onSuggestionSelected: (String) -> Unit) {
+private fun EmptyChatHint(
+    projectName: String?,
+    providerName: String?,
+    modifier: Modifier = Modifier,
+    onSuggestionSelected: (String) -> Unit
+) {
     Column(
-        modifier.fillMaxSize().padding(24.dp),
+        modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("Talk to your project", style = MaterialTheme.typography.titleLarge)
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(listOf(AccentForge, AccentAmber))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Terminal,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Text("Nexus Coding Agent", style = MaterialTheme.typography.titleLarge)
+
         Text(
-            "Ask in plain language, type @ to reference a file, or start from one of these.",
+            "Ask in plain language, type @ to reference a file, and watch live code edits stream in.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
         )
+
+        if (!projectName.isNullOrBlank() || !providerName.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.padding(bottom = 18.dp)
+            ) {
+                Text(
+                    text = listOfNotNull(projectName, providerName).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -279,9 +548,20 @@ private fun HeroCard(suggestion: HeroSuggestion, onClick: () -> Unit) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Icon(suggestion.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 8.dp))
-            Text(suggestion.title, style = MaterialTheme.typography.bodyMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Column(Modifier.padding(14.dp)) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.padding(bottom = 10.dp)
+            ) {
+                Icon(
+                    suggestion.icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(6.dp).size(18.dp)
+                )
+            }
+            Text(suggestion.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(
                 suggestion.subtitle,
                 style = MaterialTheme.typography.labelSmall,

@@ -98,7 +98,9 @@ data class ToolChip(
     val toolName: String,
     val path: String? = null,
     val status: ToolStatus = ToolStatus.RUNNING,
-    val detail: String? = null
+    val detail: String? = null,
+    val codePreview: String? = null,
+    val lineCount: Int? = null
 )
 
 enum class ActivityKind { THINKING, FILE, ZIP, STREAM, SYSTEM }
@@ -120,7 +122,9 @@ data class UiChatMessage(
     var text: String = "",
     var isStreaming: Boolean = false,
     var toolChips: List<ToolChip> = emptyList(),
-    var isError: Boolean = false
+    var isError: Boolean = false,
+    val modelLabel: String? = null,
+    val timestamp: Long = System.currentTimeMillis()
 )
 
 enum class AppTab(val label: String) {
