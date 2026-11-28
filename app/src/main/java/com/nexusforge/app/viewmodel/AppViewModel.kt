@@ -16,6 +16,7 @@ import com.nexusforge.app.data.FunctionCall
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProjectSource
 import com.nexusforge.app.data.ProjectStore
+import com.nexusforge.app.data.ProviderPreset
 import com.nexusforge.app.data.ProviderProfile
 import com.nexusforge.app.data.ProviderProfileStore
 import com.nexusforge.app.data.SettingsStore
@@ -43,6 +44,7 @@ import com.nexusforge.app.data.workspace.SandboxWorkspaceEngine
 import com.nexusforge.app.data.workspace.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -61,6 +63,7 @@ import java.util.UUID
 // the user to say "continue". This is a safety ceiling against a genuinely stuck loop, not a
 // budget for normal work, so it can afford to be generous.
 private const val MAX_AGENT_ROUNDS = 25
+private const val MAX_STREAM_ATTEMPTS = 3
 
 data class AppUiState(
     val settingsLoaded: Boolean = false,
@@ -77,6 +80,7 @@ data class AppUiState(
     val providerProfiles: List<ProviderProfile> = emptyList(),
     val showProviderPicker: Boolean = false,
     val providerFormEditing: ProviderProfile? = null,
+    val providerFormPreset: ProviderPreset? = null,
     val showProviderForm: Boolean = false,
 
     // chat
@@ -317,21 +321,113 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestAddProvider() = _state.update { it.copy(providerFormEditing = null, showProviderForm = true, showProviderPicker = false) }
-    fun requestEditProvider(profile: ProviderProfile) = _state.update { it.copy(providerFormEditing = profile, showProviderForm = true, showProviderPicker = false) }
-    fun dismissProviderForm() = _state.update { it.copy(showProviderForm = false) }
+    fun selectModelForActiveProvider(model: String) {
+        val active = _state.value.activeProviderProfile ?: return
+        val cleaned = model.trim()
+        if (cleaned.isBlank()) return
+        viewModelScope.launch {
+            val updated = providerProfileStore.setActiveModel(active.id, cleaned) ?: return@launch
+            val profiles = providerProfileStore.list()
+            _state.update {
+                it.copy(
+                    providerProfiles = profiles,
+                    activeProviderProfile = profiles.find { p -> p.id == updated.id } ?: updated,
+                    showProviderPicker = false
+                )
+            }
+            _snackbar.emit("Model switched to $cleaned")
+        }
+    }
 
-    fun saveProviderProfile(name: String, baseUrl: String, apiKey: String, model: String) {
-        if (baseUrl.isBlank() || model.isBlank()) {
-            viewModelScope.launch { _snackbar.emit("Base URL and model are required") }
+    fun selectProviderAndModel(profile: ProviderProfile, model: String) {
+        val cleaned = model.trim().ifBlank { profile.model }
+        viewModelScope.launch {
+            val updated = providerProfileStore.setActiveModel(profile.id, cleaned) ?: profile
+            settingsStore.saveLastActiveProviderProfile(updated.id)
+            val profiles = providerProfileStore.list()
+            _state.update {
+                it.copy(
+                    providerProfiles = profiles,
+                    activeProviderProfile = profiles.find { p -> p.id == updated.id } ?: updated,
+                    showProviderPicker = false
+                )
+            }
+        }
+    }
+
+    fun addModelsToProvider(profileId: String, rawModels: String) {
+        val parsed = rawModels.split(',', '\n', ';')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (parsed.isEmpty()) return
+        viewModelScope.launch {
+            var updated: ProviderProfile? = null
+            for (m in parsed) {
+                updated = providerProfileStore.addModel(profileId, m)
+            }
+            val profiles = providerProfileStore.list()
+            _state.update { current ->
+                current.copy(
+                    providerProfiles = profiles,
+                    activeProviderProfile = if (current.activeProviderProfile?.id == profileId) {
+                        profiles.find { p -> p.id == profileId } ?: updated
+                    } else current.activeProviderProfile
+                )
+            }
+            _snackbar.emit("Added ${parsed.size} ${if (parsed.size == 1) "model" else "models"}")
+        }
+    }
+
+    fun removeModelFromProvider(profileId: String, model: String) {
+        viewModelScope.launch {
+            providerProfileStore.removeModel(profileId, model)
+            val profiles = providerProfileStore.list()
+            _state.update { current ->
+                current.copy(
+                    providerProfiles = profiles,
+                    activeProviderProfile = if (current.activeProviderProfile?.id == profileId) {
+                        profiles.find { p -> p.id == profileId }
+                    } else current.activeProviderProfile
+                )
+            }
+        }
+    }
+
+    suspend fun fetchModelsForEndpoint(baseUrl: String, apiKey: String, existingProfileId: String? = null): Result<Pair<List<String>, Long>> {
+        val resolvedKey = if (apiKey.isBlank() && existingProfileId != null) {
+            _state.value.providerProfiles.find { it.id == existingProfileId }?.apiKey.orEmpty()
+        } else apiKey
+        return AiClient.fetchModels(baseUrl, resolvedKey)
+    }
+
+    fun requestAddProvider(preset: ProviderPreset? = null) = _state.update {
+        it.copy(providerFormEditing = null, providerFormPreset = preset, showProviderForm = true, showProviderPicker = false)
+    }
+    fun requestEditProvider(profile: ProviderProfile) = _state.update {
+        it.copy(providerFormEditing = profile, providerFormPreset = null, showProviderForm = true, showProviderPicker = false)
+    }
+    fun dismissProviderForm() = _state.update { it.copy(showProviderForm = false, providerFormPreset = null) }
+
+    fun saveProviderProfile(
+        name: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        models: List<String> = emptyList()
+    ) {
+        val normalizedModels = (listOf(model) + models).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val primaryModel = model.trim().ifBlank { normalizedModels.firstOrNull().orEmpty() }
+        if (baseUrl.isBlank() || primaryModel.isBlank()) {
+            viewModelScope.launch { _snackbar.emit("Base URL and at least one model are required") }
             return
         }
         val editing = _state.value.providerFormEditing
         viewModelScope.launch {
             if (editing != null) {
-                providerProfileStore.update(editing.id, name, baseUrl, apiKey, model)
+                providerProfileStore.update(editing.id, name, baseUrl, apiKey, primaryModel, normalizedModels)
             } else {
-                val created = providerProfileStore.create(name, baseUrl, apiKey, model)
+                val created = providerProfileStore.create(name, baseUrl, apiKey, primaryModel, normalizedModels)
                 selectProviderProfile(created)
             }
             val profiles = providerProfileStore.list()
@@ -401,11 +497,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val expandedPrompt = expandMentions(prompt, engine)
             if (apiMessages.isEmpty()) {
                 val settings = _state.value.settings
-                apiMessages.add(ChatMessage(role = "system", content = ToolRegistry.systemPrompt(
+                val baseSystem = ToolRegistry.systemPrompt(
                     settings?.capabilities ?: CapabilityFlags(), project.source
-                )))
+                )
+                val fullSystem = if (settings?.deepThinkEnabled == true) {
+                    "$baseSystem\n\nWhen tackling non-trivial tasks, reason carefully step by step inside <think>...</think> tags before giving your final answer or writing files."
+                } else baseSystem
+                apiMessages.add(ChatMessage(role = "system", content = fullSystem))
             }
-            apiMessages.add(ChatMessage(role = "user", content = expandedPrompt))
+            val turnContent = if (_state.value.settings?.deepThinkEnabled == true && apiMessages.size > 1) {
+                "$expandedPrompt\n\n[Think step-by-step inside <think>...</think> before answering or calling tools.]"
+            } else expandedPrompt
+            apiMessages.add(ChatMessage(role = "user", content = turnContent))
             runAgentLoop(engine, providerProfile)
         }
     }
@@ -430,6 +533,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     } else msg
                 }
             )
+        }
+    }
+
+    fun continueInterruptedTurn(targetMessageId: String? = null) {
+        if (_state.value.isAgentRunning) return
+        val engine = workspaceEngine
+        val project = _state.value.activeProject
+        val providerProfile = _state.value.activeProviderProfile
+        if (engine == null || project == null || providerProfile == null) {
+            retryTurn(targetMessageId)
+            return
+        }
+        val currentMessages = _state.value.messages
+        val target = (targetMessageId?.let { id -> currentMessages.find { it.id == id } }
+            ?: currentMessages.lastOrNull())
+        if (target == null || target.role != "assistant") {
+            retryTurn(targetMessageId)
+            return
+        }
+
+        val partial = target.text.substringBefore("\n\n⚠").trim()
+        _state.update { current ->
+            current.copy(
+                error = null,
+                messages = current.messages.map { m ->
+                    if (m.id == target.id) m.copy(text = partial, isError = false, isInterrupted = false) else m
+                }
+            )
+        }
+
+        agentJob = viewModelScope.launch {
+            if (partial.isNotBlank()) {
+                apiMessages.add(ChatMessage(role = "assistant", content = partial))
+            }
+            apiMessages.add(
+                ChatMessage(
+                    role = "user",
+                    content = "The connection was interrupted mid-response. Continue cleanly from where you stopped without repeating prior text."
+                )
+            )
+            runAgentLoop(engine, providerProfile)
         }
     }
 
@@ -459,7 +603,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val userIndex = (anchorIndex downTo 0).firstOrNull { currentMessages[it].role == "user" } ?: return
-        val userUiMessage = currentMessages[userIndex]
         val userOrdinal = currentMessages.subList(0, userIndex + 1).count { it.role == "user" }
 
         val trimmedMessages = currentMessages.subList(0, userIndex + 1)
@@ -546,7 +689,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 UiChatMessage(
                     role = pm.role,
                     text = pm.text,
+                    reasoningText = pm.reasoningText,
                     isError = pm.isError,
+                    isInterrupted = pm.isInterrupted,
                     toolChips = restoredChips,
                     modelLabel = pm.modelLabel ?: session.providerLabel.takeIf { it != "—" },
                     timestamp = pm.timestamp ?: session.updatedAt
@@ -599,8 +744,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         PersistedMessage(
                             role = m.role,
                             text = m.text,
-                            isError = m.isError,
                             toolSummaries = m.toolChips.map { chip -> "${chip.toolName}${chip.path?.let { " $it" } ?: ""}" },
+                            isError = m.isError,
+                            isInterrupted = m.isInterrupted,
+                            reasoningText = m.reasoningText.take(64_000),
                             toolChips = m.toolChips.map { chip ->
                                 PersistedToolChip(
                                     toolName = chip.toolName,
@@ -637,6 +784,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(messages = it.messages + assistant) }
 
                 val text = StringBuilder()
+                val reasoning = StringBuilder()
                 val calls = linkedMapOf<Int, MutablePendingCall>()
                 var streamError: String? = null
 
@@ -649,68 +797,104 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     maxTokens = settings.maxOutputTokens
                 )
 
-                try {
-                    client.streamChatCompletion(request).collect { raw ->
-                        val chunk = lenientJson.decodeFromString(ChatResponseChunk.serializer(), raw)
-                        val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
-                        delta.content?.let { token ->
-                            text.append(token)
-                            updateMessage(assistant.id) { it.copy(text = text.toString()) }
-                        }
-                        delta.toolCalls?.forEach { part ->
-                            val holder = calls.getOrPut(part.index) { MutablePendingCall() }
-                            part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
-                            part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
-                            part.function?.arguments?.let { holder.arguments.append(it) }
-                        }
-                        if (!delta.toolCalls.isNullOrEmpty()) {
-                            updateMessage(assistant.id) { msg ->
-                                val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
-                                    val argsStr = c.arguments.toString()
-                                    val toolName = c.name.ifBlank { "unknown_tool" }
-                                    val path = extractPartialJsonString(argsStr, "path")
-                                        ?: extractPartialJsonString(argsStr, "archiveName")
-                                    val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
-                                        extractPartialJsonString(argsStr, "content")
-                                    } else null
-                                    val lineCount = liveCode?.let { countLines(it) }
-                                    ToolChip(
-                                        toolName = toolName,
-                                        path = path,
-                                        status = ToolStatus.RUNNING,
-                                        codePreview = liveCode,
-                                        lineCount = lineCount
-                                    )
-                                }
-                                msg.copy(toolChips = liveChips)
+                var attempt = 0
+                while (attempt < MAX_STREAM_ATTEMPTS) {
+                    attempt++
+                    streamError = null
+                    var lastThrowable: Throwable? = null
+                    try {
+                        client.streamChatCompletion(request).collect { raw ->
+                            val chunk = lenientJson.decodeFromString(ChatResponseChunk.serializer(), raw)
+                            chunk.error?.let { err ->
+                                val msg = err.message ?: err.code ?: "Provider stream error"
+                                throw IllegalStateException(msg)
                             }
-                            val activeTool = calls.entries.lastOrNull()?.value
-                            val statusText = when (activeTool?.name) {
-                                ToolRegistry.WRITE_FILE -> {
-                                    val p = extractPartialJsonString(activeTool.arguments.toString(), "path")
-                                    if (!p.isNullOrBlank()) "Writing $p…" else "Writing file…"
-                                }
-                                ToolRegistry.READ_FILE -> "Reading file…"
-                                ToolRegistry.LIST_FILES -> "Scanning workspace…"
-                                ToolRegistry.ZIP_PROJECT -> "Packaging ZIP…"
-                                else -> "Running…"
+                            val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            val reasoningChunk = delta.reasoningContent ?: delta.reasoning
+                            if (!reasoningChunk.isNullOrEmpty()) {
+                                reasoning.append(reasoningChunk)
+                                updateMessage(assistant.id) { it.copy(reasoningText = reasoning.toString()) }
+                                _state.update { it.copy(statusLabel = "Thinking…") }
                             }
-                            _state.update { it.copy(statusLabel = statusText) }
+                            delta.content?.let { token ->
+                                text.append(token)
+                                updateMessage(assistant.id) { it.copy(text = text.toString()) }
+                            }
+                            delta.toolCalls?.forEach { part ->
+                                val holder = calls.getOrPut(part.index) { MutablePendingCall() }
+                                part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
+                                part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
+                                part.function?.arguments?.let { holder.arguments.append(it) }
+                            }
+                            if (!delta.toolCalls.isNullOrEmpty()) {
+                                updateMessage(assistant.id) { msg ->
+                                    val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
+                                        val argsStr = c.arguments.toString()
+                                        val toolName = c.name.ifBlank { "unknown_tool" }
+                                        val path = extractPartialJsonString(argsStr, "path")
+                                            ?: extractPartialJsonString(argsStr, "archiveName")
+                                        val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
+                                            extractPartialJsonString(argsStr, "content")
+                                        } else null
+                                        val lineCount = liveCode?.let { countLines(it) }
+                                        ToolChip(
+                                            toolName = toolName,
+                                            path = path,
+                                            status = ToolStatus.RUNNING,
+                                            codePreview = liveCode,
+                                            lineCount = lineCount
+                                        )
+                                    }
+                                    msg.copy(toolChips = liveChips)
+                                }
+                                val activeTool = calls.entries.lastOrNull()?.value
+                                val statusText = when (activeTool?.name) {
+                                    ToolRegistry.WRITE_FILE -> {
+                                        val p = extractPartialJsonString(activeTool.arguments.toString(), "path")
+                                        if (!p.isNullOrBlank()) "Writing $p…" else "Writing file…"
+                                    }
+                                    ToolRegistry.READ_FILE -> "Reading file…"
+                                    ToolRegistry.LIST_FILES -> "Scanning workspace…"
+                                    ToolRegistry.ZIP_PROJECT -> "Packaging ZIP…"
+                                    else -> "Running…"
+                                }
+                                _state.update { it.copy(statusLabel = statusText) }
+                            }
                         }
+                        break // completed cleanly
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastThrowable = e
+                        val receivedAnyOutput = text.isNotEmpty() || reasoning.isNotEmpty() || calls.isNotEmpty()
+                        val shouldRetry = !receivedAnyOutput &&
+                            attempt < MAX_STREAM_ATTEMPTS &&
+                            AiClient.isRetryableError(e)
+                        if (shouldRetry) {
+                            _state.update {
+                                it.copy(statusLabel = "Reconnecting ($attempt/${MAX_STREAM_ATTEMPTS - 1})…")
+                            }
+                            delay(attempt * 1500L)
+                            continue
+                        }
+                        streamError = lastThrowable.message ?: "Connection error."
+                        break
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e // stopAgent() cancelling this job must actually stop it, not surface as a stream error
-                } catch (e: Exception) {
-                    streamError = e.message ?: "Connection error."
                 }
 
                 updateMessage(assistant.id) { it.copy(isStreaming = false) }
 
                 if (streamError != null) {
+                    val hasPartial = text.isNotBlank() || reasoning.isNotBlank()
                     updateMessage(assistant.id) {
                         it.copy(
-                            text = it.text.ifBlank { "Connection error." } + "\n\n⚠ $streamError",
+                            text = if (hasPartial) {
+                                it.text + "\n\n⚠ $streamError"
+                            } else {
+                                "Connection error.\n\n⚠ $streamError"
+                            },
                             isError = true,
+                            isInterrupted = hasPartial,
                             toolChips = it.toolChips.map { chip ->
                                 if (chip.status == ToolStatus.RUNNING) chip.copy(status = ToolStatus.ERROR) else chip
                             }
@@ -1342,6 +1526,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsStore.saveThemeMode(mode) }
+    }
+
+    fun setDeepThinkEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.saveDeepThinkEnabled(enabled) }
     }
 
     fun currentZipFile(): File? = _state.value.lastExportedZip?.let { File(it) }

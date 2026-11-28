@@ -1,10 +1,8 @@
 package com.nexusforge.app.data
 
 /**
- * A fully-saved, ready-to-use provider credential — the point being that switching between,
- * say, three different Gemini API keys is a tap on a name, never a re-paste of a key you
- * might not remember. [apiKey] is plaintext here (this is the in-memory/runtime shape); at
- * rest it's Keystore-encrypted by ProviderProfileStore.
+ * A saved provider credential that can hold multiple configured models alongside one active
+ * default [model], allowing seamless model switching in Chat without re-entering API keys.
  */
 data class ProviderProfile(
     val id: String,
@@ -12,8 +10,19 @@ data class ProviderProfile(
     val baseUrl: String,
     val apiKey: String,
     val model: String,
+    val models: List<String> = emptyList(),
     val createdAt: Long,
     val lastUsedAt: Long
 ) {
-    fun toConfig(): ProviderConfig = ProviderConfig(baseUrl = baseUrl, apiKey = apiKey, model = model)
+    val effectiveModels: List<String>
+        get() = (listOf(model) + models)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    fun toConfig(modelOverride: String? = null): ProviderConfig = ProviderConfig(
+        baseUrl = baseUrl,
+        apiKey = apiKey,
+        model = modelOverride?.takeIf { it.isNotBlank() } ?: model
+    )
 }

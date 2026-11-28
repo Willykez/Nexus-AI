@@ -31,15 +31,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,10 +80,12 @@ import com.nexusforge.app.ui.components.ChatInputBar
 import com.nexusforge.app.ui.components.CodeViewerDialog
 import com.nexusforge.app.ui.components.CodeViewerPayload
 import com.nexusforge.app.ui.components.MentionPopup
-import com.nexusforge.app.ui.components.ProviderBadge
 import com.nexusforge.app.ui.components.UserChatBubble
 import com.nexusforge.app.ui.theme.AccentAmber
 import com.nexusforge.app.ui.theme.AccentForge
+import com.nexusforge.app.ui.theme.ErrorRed
+import com.nexusforge.app.ui.theme.MonoFamily
+import com.nexusforge.app.ui.theme.SuccessGreen
 import com.nexusforge.app.viewmodel.AppUiState
 import kotlinx.coroutines.launch
 
@@ -156,6 +164,9 @@ fun ChatScreen(
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onRetryTurn: (String?) -> Unit = {},
+    onContinueTurn: (String?) -> Unit = {},
+    onSelectModel: (String) -> Unit = {},
+    onToggleDeepThink: (Boolean) -> Unit = {},
     onReadWorkspaceFile: suspend (String) -> String = { "" },
     onOpenWorkspace: () -> Unit = {},
     onOpenProjectPicker: () -> Unit,
@@ -250,6 +261,7 @@ fun ChatScreen(
                                 activeModelFallback = state.activeProviderProfile?.model,
                                 isAgentRunning = state.isAgentRunning,
                                 onRetryTurn = { anchorId -> onRetryTurn(anchorId) },
+                                onContinueTurn = { anchorId -> onContinueTurn(anchorId) },
                                 onExpandCode = ::openExpandedMarkdownCode,
                                 onExpandToolChip = ::openExpandedToolChip,
                                 onOpenWorkspace = onOpenWorkspace
@@ -354,6 +366,8 @@ fun ChatScreen(
         val profile = state.activeProviderProfile
         val providerLabel = profile?.let { SettingsStore.providerLabel(it.baseUrl) } ?: "No provider"
         val isReady = profile != null && (profile.apiKey.isNotBlank() || SettingsStore.isKeylessLocal(profile.baseUrl))
+        val deepThinkEnabled = state.settings?.deepThinkEnabled ?: true
+        var modelMenuOpen by remember { mutableStateOf(false) }
 
         if (mention != null) {
             MentionPopup(query = mention.query, results = mentionResults, onPick = ::pickMention)
@@ -368,10 +382,144 @@ fun ChatScreen(
             onStop = onStop,
             isRunning = state.isAgentRunning,
             providerBadge = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.clickable(onClick = onOpenProviderPicker)) {
-                        ProviderBadge(providerLabel, profile?.model ?: "add a provider", isReady)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Provider status chip -> switches provider or opens multi-provider sheet
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onOpenProviderPicker)
+                            .testTag("chat_provider_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Surface(
+                                color = if (isReady) SuccessGreen else ErrorRed,
+                                shape = CircleShape,
+                                modifier = Modifier.size(7.dp)
+                            ) {}
+                            Text(
+                                text = profile?.name ?: providerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+
+                    // In-chat Model Switcher dropdown -> change model directly without visiting Settings
+                    if (profile != null) {
+                        Box {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .clickable { modelMenuOpen = true }
+                                    .testTag("chat_model_switcher")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = profile.model,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = MonoFamily,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "Switch model",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = modelMenuOpen,
+                                onDismissRequest = { modelMenuOpen = false }
+                            ) {
+                                profile.effectiveModels.forEach { modelId ->
+                                    val selected = modelId == profile.model
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = modelId,
+                                                fontFamily = MonoFamily,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (selected) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            modelMenuOpen = false
+                                            onSelectModel(modelId)
+                                        }
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Add models / Switch provider…") },
+                                    leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    onClick = {
+                                        modelMenuOpen = false
+                                        onOpenProviderPicker()
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Deep Think mode toggle chip
+                    Surface(
+                        color = if (deepThinkEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(20.dp),
+                        border = if (deepThinkEnabled) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)) else null,
+                        modifier = Modifier
+                            .clickable { onToggleDeepThink(!deepThinkEnabled) }
+                            .testTag("chat_think_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Psychology,
+                                contentDescription = "Toggle Think mode",
+                                tint = if (deepThinkEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Think",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (deepThinkEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (deepThinkEnabled) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+
                     ProjectChip(
                         name = state.activeProject?.name ?: "Pick a project",
                         isAttached = state.activeProject?.source is ProjectSource.AttachedFolder,

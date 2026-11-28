@@ -44,7 +44,18 @@ data class Tool(val type: String = "function", val function: FunctionDescription
 data class FunctionDescription(val name: String, val description: String, val parameters: JsonObject)
 
 @Serializable
-data class ChatResponseChunk(val id: String? = null, val choices: List<ChunkChoice> = emptyList())
+data class ChunkError(
+    val message: String? = null,
+    val type: String? = null,
+    val code: String? = null
+)
+
+@Serializable
+data class ChatResponseChunk(
+    val id: String? = null,
+    val choices: List<ChunkChoice> = emptyList(),
+    val error: ChunkError? = null
+)
 
 @Serializable
 data class ChunkChoice(
@@ -57,6 +68,8 @@ data class ChunkChoice(
 data class ChunkDelta(
     val role: String? = null,
     val content: String? = null,
+    @SerialName("reasoning_content") val reasoningContent: String? = null,
+    val reasoning: String? = null,
     @SerialName("tool_calls") val toolCalls: List<ChunkToolCall>? = null
 )
 
@@ -120,9 +133,11 @@ data class UiChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: String, // "user" | "assistant"
     var text: String = "",
+    var reasoningText: String = "",
     var isStreaming: Boolean = false,
     var toolChips: List<ToolChip> = emptyList(),
     var isError: Boolean = false,
+    var isInterrupted: Boolean = false,
     val modelLabel: String? = null,
     val timestamp: Long = System.currentTimeMillis()
 )

@@ -1,5 +1,6 @@
 package com.nexusforge.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,8 +30,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -245,6 +251,7 @@ fun AgentTurnBubble(
     activeModelFallback: String?,
     isAgentRunning: Boolean,
     onRetryTurn: (anchorMessageId: String) -> Unit,
+    onContinueTurn: (anchorMessageId: String) -> Unit = onRetryTurn,
     onExpandCode: (language: String?, code: String) -> Unit,
     onExpandToolChip: (ToolChip) -> Unit,
     onOpenWorkspace: () -> Unit,
@@ -262,6 +269,7 @@ fun AgentTurnBubble(
 
     val isStreamingTurn = steps.any { it.isStreaming }
     val hasError = steps.any { it.isError }
+    val isInterrupted = steps.any { it.isInterrupted }
     val modelLabel = steps.firstNotNullOfOrNull { it.modelLabel } ?: activeModelFallback
     val writtenFilesCount = remember(steps) {
         steps.flatMap { it.toolChips }
@@ -269,7 +277,8 @@ fun AgentTurnBubble(
     }
     val hasRunningTool = steps.any { msg -> msg.toolChips.any { it.status == ToolStatus.RUNNING } }
     val fullCopyableText = remember(steps) {
-        steps.mapNotNull { it.text.trim().ifBlank { null } }.joinToString("\n\n")
+        steps.mapNotNull { splitThinkAndAnswer(it.text, it.reasoningText).answer.trim().ifBlank { null } }
+            .joinToString("\n\n")
     }
     val anchorId = steps.lastOrNull()?.id ?: ""
     val timeLabel = remember(steps.lastOrNull()?.timestamp) {
@@ -405,19 +414,30 @@ fun AgentTurnBubble(
                 }
             }
 
-            // Steps inside this agent turn — tight spacing, no copy buttons on intermediate comments!
+            // Steps inside this agent turn — tight spacing, collapsible Thought Process, no duplicate copy buttons
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 for (step in steps) {
-                    if (step.text.isNotBlank()) {
+                    val parsed = remember(step.text, step.reasoningText) {
+                        splitThinkAndAnswer(step.text, step.reasoningText)
+                    }
+
+                    if (parsed.thinking.isNotBlank()) {
+                        ThoughtProcessCard(
+                            thinkingText = parsed.thinking,
+                            isActivelyThinking = step.isStreaming && parsed.answer.isBlank() && step.toolChips.isEmpty()
+                        )
+                    }
+
+                    if (parsed.answer.isNotBlank()) {
                         MarkdownText(
-                            raw = step.text,
+                            raw = parsed.answer,
                             isStreaming = step.isStreaming,
                             onExpandCode = onExpandCode
                         )
-                    } else if (step.isStreaming && step.toolChips.isEmpty()) {
+                    } else if (step.isStreaming && step.toolChips.isEmpty() && parsed.thinking.isBlank()) {
                         ThinkingIndicator()
                     }
 
@@ -434,7 +454,7 @@ fun AgentTurnBubble(
                 }
             }
 
-            // Error banner with direct Retry pill when something went wrong
+            // Error / Interrupted banner with Continue (for mid-stream drops) and Retry actions
             if (hasError && !isStreamingTurn) {
                 Surface(
                     color = ErrorRed.copy(alpha = 0.10f),
@@ -456,11 +476,39 @@ fun AgentTurnBubble(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Something went wrong on this turn.",
+                            text = if (isInterrupted) "Connection paused — partial output kept." else "Something went wrong on this turn.",
                             style = MaterialTheme.typography.labelSmall,
                             color = ErrorRed,
                             modifier = Modifier.weight(1f)
                         )
+                        if (isInterrupted) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .clickable(enabled = !isAgentRunning) { onContinueTurn(anchorId) }
+                                    .testTag("error_continue_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Continue",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Continue",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             color = ErrorRed,
                             shape = RoundedCornerShape(8.dp),
@@ -469,7 +517,7 @@ fun AgentTurnBubble(
                                 .testTag("error_retry_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -580,17 +628,113 @@ private fun FooterActionChip(
     }
 }
 
+private data class ParsedThinkingResult(val thinking: String, val answer: String)
+
+private val COMPLETED_THINK_REGEX = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
+
+private fun splitThinkAndAnswer(rawText: String, externalReasoning: String): ParsedThinkingResult {
+    val thinkingParts = mutableListOf<String>()
+    if (externalReasoning.isNotBlank()) thinkingParts.add(externalReasoning.trim())
+
+    var remaining = COMPLETED_THINK_REGEX.replace(rawText) { match ->
+        val inner = match.groupValues[1].trim()
+        if (inner.isNotBlank()) thinkingParts.add(inner)
+        ""
+    }
+
+    // Handle an in-progress unclosed <think> tag while streaming
+    val openIdx = remaining.indexOf("<think>", ignoreCase = true)
+    if (openIdx >= 0) {
+        val partialThink = remaining.substring(openIdx + "<think>".length).trim()
+        if (partialThink.isNotBlank()) thinkingParts.add(partialThink)
+        remaining = remaining.substring(0, openIdx)
+    }
+
+    return ParsedThinkingResult(
+        thinking = thinkingParts.joinToString("\n\n").trim(),
+        answer = remaining.trimStart()
+    )
+}
+
+@Composable
+private fun ThoughtProcessCard(
+    thinkingText: String,
+    isActivelyThinking: Boolean
+) {
+    var expanded by remember(isActivelyThinking) { mutableStateOf(isActivelyThinking) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isActivelyThinking) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .testTag("thought_process_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Psychology,
+                    contentDescription = null,
+                    tint = if (isActivelyThinking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (isActivelyThinking) "Thinking… (${thinkingText.length} chars)"
+                    else "Thought process · ${thinkingText.length} chars",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isActivelyThinking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isActivelyThinking) {
+                    TypingDots(dotSize = 4.dp)
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse thoughts" else "Expand thoughts",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = thinkingText,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
+}
+
 private val THINKING_PHRASES = listOf(
-    "Thinking…", "Reading the project…", "Planning the approach…", "Working through it…", "Considering the details…"
+    "Thinking…", "Reasoning through structure…", "Planning the approach…", "Keeping connection alive…", "Working through details…"
 )
 
 @Composable
 fun ThinkingIndicator() {
     var index by remember { mutableIntStateOf(0) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(1700)
-            index = (index + 1) % THINKING_PHRASES.size
+            delay(1000)
+            elapsedSec++
+            if (elapsedSec % 2 == 0) {
+                index = (index + 1) % THINKING_PHRASES.size
+            }
         }
     }
     Row(
@@ -600,7 +744,7 @@ fun ThinkingIndicator() {
     ) {
         TypingDots()
         Text(
-            THINKING_PHRASES[index],
+            text = if (elapsedSec >= 3) "${THINKING_PHRASES[index]} (${elapsedSec}s)" else THINKING_PHRASES[index],
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -631,3 +775,4 @@ private fun TypingDots(dotSize: androidx.compose.ui.unit.Dp = 6.dp) {
 
 private fun formatTime(millis: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+

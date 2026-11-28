@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -22,6 +26,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
@@ -30,8 +35,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,6 +52,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import com.nexusforge.app.data.AppSettings
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProjectSource
+import com.nexusforge.app.data.ProviderPreset
 import com.nexusforge.app.data.ProviderProfile
 import com.nexusforge.app.data.SettingsStore
 import com.nexusforge.app.data.ThemeMode
@@ -70,6 +79,7 @@ import com.nexusforge.app.ui.theme.MonoFamily
 import com.nexusforge.app.ui.theme.SuccessGreen
 import kotlin.math.abs
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings?,
@@ -77,10 +87,15 @@ fun SettingsScreen(
     providerProfiles: List<ProviderProfile>,
     activeProviderProfileId: String?,
     onSaveCapabilities: (Boolean, Boolean) -> Unit,
+    onToggleDeepThink: (Boolean) -> Unit = {},
     onSaveGeneration: (Float, Int) -> Unit,
     onOpenProjectPicker: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSelectProvider: (ProviderProfile) -> Unit,
+    onSelectProviderAndModel: (ProviderProfile, String) -> Unit = { p, _ -> onSelectProvider(p) },
+    onAddModelsToProvider: (String, String) -> Unit = { _, _ -> },
+    onRemoveModelFromProvider: (String, String) -> Unit = { _, _ -> },
+    onQuickAddPreset: (ProviderPreset) -> Unit = { _ -> },
     onAddProvider: () -> Unit,
     onEditProvider: (ProviderProfile) -> Unit,
     onDeleteProvider: (ProviderProfile) -> Unit
@@ -91,6 +106,8 @@ fun SettingsScreen(
     var zipEnabled by remember(settings.capabilities) { mutableStateOf(settings.capabilities.zipEnabled) }
     var temperature by remember(settings.temperature) { mutableStateOf(settings.temperature) }
     var maxTokens by remember(settings.maxOutputTokens) { mutableStateOf(settings.maxOutputTokens.toString()) }
+    var addModelsForProfile by remember { mutableStateOf<ProviderProfile?>(null) }
+    var addModelsInput by remember { mutableStateOf("") }
 
     val activeProfile = remember(providerProfiles, activeProviderProfileId) {
         providerProfiles.find { it.id == activeProviderProfileId }
@@ -239,18 +256,63 @@ fun SettingsScreen(
         item {
             SettingsSectionCard(
                 icon = Icons.Default.Bolt,
-                title = "AI Providers",
-                subtitle = "Saved API profiles — tap any profile to activate"
+                title = "AI Providers & Models",
+                subtitle = "Configure providers with multiple models — tap any model to switch"
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     providerProfiles.forEach { profile ->
                         ProviderSettingsRow(
                             profile = profile,
                             isActive = profile.id == activeProviderProfileId,
                             onClick = { onSelectProvider(profile) },
+                            onSelectModel = { model -> onSelectProviderAndModel(profile, model) },
+                            onRemoveModel = { model -> onRemoveModelFromProvider(profile.id, model) },
+                            onRequestAddModel = {
+                                addModelsForProfile = profile
+                                addModelsInput = ""
+                            },
                             onEdit = { onEditProvider(profile) },
                             onDelete = { onDeleteProvider(profile) }
                         )
+                    }
+
+                    Text(
+                        text = "Quick-add provider (preset link & starter models)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(SettingsStore.PROVIDER_CATALOG) { preset ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .clickable { onQuickAddPreset(preset) }
+                                    .testTag("settings_preset_${preset.name.lowercase().replace(" ", "_")}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Surface(
@@ -270,7 +332,7 @@ fun SettingsScreen(
                             Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Add a provider",
+                                text = "Add custom provider",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -285,9 +347,15 @@ fun SettingsScreen(
             SettingsSectionCard(
                 icon = Icons.Default.Security,
                 title = "Agent Capabilities",
-                subtitle = "Control what tools the coding agent can invoke"
+                subtitle = "Control reasoning depth and tools the coding agent can invoke"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CapabilityToggleTile(
+                        title = "Deep Think reasoning",
+                        description = "Show collapsible step-by-step thought process and enable extended reasoning streams.",
+                        checked = settings.deepThinkEnabled,
+                        onCheckedChange = onToggleDeepThink
+                    )
                     CapabilityToggleTile(
                         title = "File read / write",
                         description = "Turn off to make the agent chat-only without modifying files.",
@@ -374,6 +442,46 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    addModelsForProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { addModelsForProfile = null },
+            title = { Text("Add models to ${target.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter one or more model IDs separated by commas so you can switch between them in Chat.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = addModelsInput,
+                        onValueChange = { addModelsInput = it },
+                        label = { Text("Model IDs") },
+                        placeholder = { Text("gpt-4o, o3-mini") },
+                        singleLine = false,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_add_models_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddModelsToProvider(target.id, addModelsInput)
+                        addModelsForProfile = null
+                    },
+                    enabled = addModelsInput.isNotBlank()
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { addModelsForProfile = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -544,16 +652,21 @@ private fun SettingsSectionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderSettingsRow(
     profile: ProviderProfile,
     isActive: Boolean,
     onClick: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onRemoveModel: (String) -> Unit,
+    onRequestAddModel: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val isReady = profile.apiKey.isNotBlank() || SettingsStore.isKeylessLocal(profile.baseUrl)
+    val models = profile.effectiveModels
 
     Surface(
         color = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -564,63 +677,159 @@ private fun ProviderSettingsRow(
         ),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                color = if (isReady) SuccessGreen else ErrorRed,
-                shape = CircleShape,
-                modifier = Modifier.size(8.dp)
-            ) {}
-            Column(Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = if (isReady) SuccessGreen else ErrorRed,
+                    shape = CircleShape,
+                    modifier = Modifier.size(8.dp)
+                ) {}
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = profile.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isActive) {
+                            Text(
+                                text = "Active",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                     Text(
-                        text = profile.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        text = "${SettingsStore.providerLabel(profile.baseUrl)} · ${models.size} ${if (models.size == 1) "model" else "models"}" +
+                            if (!isReady) " · needs API key" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFamily,
+                        fontSize = 10.5.sp,
+                        color = if (isReady) MaterialTheme.colorScheme.onSurfaceVariant else ErrorRed,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (isActive) {
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Provider actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Add models") },
+                            leadingIcon = { Icon(Icons.Default.Add, null) },
+                            onClick = { menuOpen = false; onRequestAddModel() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit key / URL / models") },
+                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                            onClick = { menuOpen = false; onEdit() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            onClick = { menuOpen = false; onDelete() }
+                        )
+                    }
+                }
+            }
+
+            // Multi-model chips row: tap any model to switch active model, or + Model to append more
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                models.forEach { modelId ->
+                    val isSelectedModel = isActive && modelId == profile.model
+                    Surface(
+                        color = if (isSelectedModel) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        },
+                        shape = RoundedCornerShape(7.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelectedModel) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier.clickable { onSelectModel(modelId) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isSelectedModel) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = modelId,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFamily,
+                                fontSize = 10.sp,
+                                color = if (isSelectedModel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (models.size > 1) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Remove $modelId",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clickable { onRemoveModel(modelId) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.clickable(onClick = onRequestAddModel)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(11.dp)
+                        )
                         Text(
-                            text = "Active",
+                            text = "Model",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                }
-                Text(
-                    text = "${SettingsStore.providerLabel(profile.baseUrl)} · ${profile.model}" + if (!isReady) " · needs a key" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = MonoFamily,
-                    fontSize = 10.5.sp,
-                    color = if (isReady) MaterialTheme.colorScheme.onSurfaceVariant else ErrorRed,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Provider actions", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Edit") },
-                        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
-                        onClick = { menuOpen = false; onEdit() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete") },
-                        leadingIcon = { Icon(Icons.Default.Delete, null) },
-                        onClick = { menuOpen = false; onDelete() }
-                    )
                 }
             }
         }

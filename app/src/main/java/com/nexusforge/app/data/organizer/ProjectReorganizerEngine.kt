@@ -14,12 +14,14 @@ import com.nexusforge.app.data.ToolStatus
 import com.nexusforge.app.data.UiChatMessage
 import com.nexusforge.app.data.workspace.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 private const val MAX_ORGANIZER_ROUNDS = 20
+private const val MAX_ORGANIZER_STREAM_ATTEMPTS = 3
 
 /**
  * Coding-agent-grade project reorganizer:
@@ -104,6 +106,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                 emit(Event.StepAdded(stepMessage))
 
                 val text = StringBuilder()
+                val reasoning = StringBuilder()
                 val calls = linkedMapOf<Int, PendingCall>()
                 var streamError: String? = null
 
@@ -116,69 +119,90 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                     maxTokens = maxTokens
                 )
 
-                try {
-                    client.streamChatCompletion(request).collect { raw ->
-                        val chunk = lenientJson.decodeFromString(ChatResponseChunk.serializer(), raw)
-                        val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
-                        delta.content?.let { token ->
-                            text.append(token)
-                            emit(Event.StepUpdated(stepMessage.id) { it.copy(text = text.toString()) })
-                        }
-                        delta.toolCalls?.forEach { part ->
-                            val holder = calls.getOrPut(part.index) { PendingCall() }
-                            part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
-                            part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
-                            part.function?.arguments?.let { holder.arguments.append(it) }
-                        }
-                        if (!delta.toolCalls.isNullOrEmpty()) {
-                            emit(Event.StepUpdated(stepMessage.id) { msg ->
-                                val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
-                                    val argsStr = c.arguments.toString()
-                                    val toolName = c.name.ifBlank { "unknown_tool" }
-                                    val path = when (toolName) {
-                                        ToolRegistry.MOVE_FILE -> {
-                                            val from = extractPartialJsonString(argsStr, "fromPath")
-                                            val to = extractPartialJsonString(argsStr, "toPath")
-                                            if (!from.isNullOrBlank() && !to.isNullOrBlank()) "$from → $to"
-                                            else from ?: to
+                var attempt = 0
+                while (attempt < MAX_ORGANIZER_STREAM_ATTEMPTS) {
+                    attempt++
+                    streamError = null
+                    try {
+                        client.streamChatCompletion(request).collect { raw ->
+                            val chunk = lenientJson.decodeFromString(ChatResponseChunk.serializer(), raw)
+                            chunk.error?.let { err ->
+                                throw IllegalStateException(err.message ?: err.code ?: "Provider stream error")
+                            }
+                            val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            val reasoningChunk = delta.reasoningContent ?: delta.reasoning
+                            if (!reasoningChunk.isNullOrEmpty()) {
+                                reasoning.append(reasoningChunk)
+                                emit(Event.StepUpdated(stepMessage.id) { it.copy(reasoningText = reasoning.toString()) })
+                            }
+                            delta.content?.let { token ->
+                                text.append(token)
+                                emit(Event.StepUpdated(stepMessage.id) { it.copy(text = text.toString()) })
+                            }
+                            delta.toolCalls?.forEach { part ->
+                                val holder = calls.getOrPut(part.index) { PendingCall() }
+                                part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
+                                part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
+                                part.function?.arguments?.let { holder.arguments.append(it) }
+                            }
+                            if (!delta.toolCalls.isNullOrEmpty()) {
+                                emit(Event.StepUpdated(stepMessage.id) { msg ->
+                                    val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
+                                        val argsStr = c.arguments.toString()
+                                        val toolName = c.name.ifBlank { "unknown_tool" }
+                                        val path = when (toolName) {
+                                            ToolRegistry.MOVE_FILE -> {
+                                                val from = extractPartialJsonString(argsStr, "fromPath")
+                                                val to = extractPartialJsonString(argsStr, "toPath")
+                                                if (!from.isNullOrBlank() && !to.isNullOrBlank()) "$from → $to"
+                                                else from ?: to
+                                            }
+                                            else -> extractPartialJsonString(argsStr, "path")
                                         }
-                                        else -> extractPartialJsonString(argsStr, "path")
+                                        val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
+                                            extractPartialJsonString(argsStr, "content")
+                                        } else null
+                                        ToolChip(
+                                            toolName = toolName,
+                                            path = path,
+                                            status = ToolStatus.RUNNING,
+                                            codePreview = liveCode,
+                                            lineCount = liveCode?.let(::countLines)
+                                        )
                                     }
-                                    val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
-                                        extractPartialJsonString(argsStr, "content")
-                                    } else null
-                                    ToolChip(
-                                        toolName = toolName,
-                                        path = path,
-                                        status = ToolStatus.RUNNING,
-                                        codePreview = liveCode,
-                                        lineCount = liveCode?.let(::countLines)
-                                    )
-                                }
-                                msg.copy(toolChips = liveChips)
-                            })
+                                    msg.copy(toolChips = liveChips)
+                                })
 
-                            val active = calls.entries.lastOrNull()?.value?.name
-                            val phaseLabel = when (active) {
-                                ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES -> "Reading & understanding project…"
-                                ToolRegistry.WRITE_FILE, ToolRegistry.MOVE_FILE, ToolRegistry.DELETE_FILE -> "Reorganizing files…"
-                                else -> "Analyzing…"
+                                val active = calls.entries.lastOrNull()?.value?.name
+                                val phaseLabel = when (active) {
+                                    ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES -> "Reading & understanding project…"
+                                    ToolRegistry.WRITE_FILE, ToolRegistry.MOVE_FILE, ToolRegistry.DELETE_FILE -> "Reorganizing files…"
+                                    else -> "Analyzing…"
+                                }
+                                emit(Event.StatsUpdated(phaseLabel, filesRead, filesWritten, filesMoved, filesDeleted))
                             }
-                            emit(Event.StatsUpdated(phaseLabel, filesRead, filesWritten, filesMoved, filesDeleted))
                         }
+                        break
+                    } catch (e: CancellationException) {
+                        emit(Event.StepUpdated(stepMessage.id) {
+                            it.copy(
+                                isStreaming = false,
+                                toolChips = it.toolChips.map { chip ->
+                                    if (chip.status == ToolStatus.RUNNING) chip.copy(status = ToolStatus.ERROR, detail = "Stopped") else chip
+                                }
+                            )
+                        })
+                        throw e
+                    } catch (e: Exception) {
+                        val receivedAny = text.isNotEmpty() || reasoning.isNotEmpty() || calls.isNotEmpty()
+                        if (!receivedAny && attempt < MAX_ORGANIZER_STREAM_ATTEMPTS && AiClient.isRetryableError(e)) {
+                            emit(Event.StatsUpdated("Reconnecting ($attempt/${MAX_ORGANIZER_STREAM_ATTEMPTS - 1})…", filesRead, filesWritten, filesMoved, filesDeleted))
+                            delay(attempt * 1500L)
+                            continue
+                        }
+                        streamError = e.message ?: "Connection failed while organizing."
+                        break
                     }
-                } catch (e: CancellationException) {
-                    emit(Event.StepUpdated(stepMessage.id) {
-                        it.copy(
-                            isStreaming = false,
-                            toolChips = it.toolChips.map { chip ->
-                                if (chip.status == ToolStatus.RUNNING) chip.copy(status = ToolStatus.ERROR, detail = "Stopped") else chip
-                            }
-                        )
-                    })
-                    throw e
-                } catch (e: Exception) {
-                    streamError = e.message ?: "Connection failed while organizing."
                 }
 
                 emit(Event.StepUpdated(stepMessage.id) { it.copy(isStreaming = false) })

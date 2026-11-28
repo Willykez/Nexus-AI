@@ -318,8 +318,11 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                     Row(Modifier.fillMaxSize()) {
                         Row(Modifier.weight(0.58f)) {
                             ChatScreen(
-                                state = state, onSend = viewModel::sendMessage, onStop = viewModel::stopAgent,
+                                state = state,
+                                onSend = viewModel::sendMessage,
+                                onStop = viewModel::stopAgent,
                                 onRetryTurn = viewModel::retryTurn,
+                                onContinueTurn = viewModel::continueInterruptedTurn,
                                 onReadWorkspaceFile = viewModel::readFileContent,
                                 onOpenWorkspace = {
                                     state.activeProject?.id?.let(viewModel::openWorkspaceProject)
@@ -327,6 +330,8 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                                 },
                                 onOpenProjectPicker = viewModel::openProjectPicker,
                                 onOpenProviderPicker = viewModel::openProviderPicker,
+                                onSelectModel = viewModel::selectModelForActiveProvider,
+                                onToggleDeepThink = viewModel::setDeepThinkEnabled,
                                 onOpenFileTree = viewModel::openFileTreeSheet
                             )
                         }
@@ -354,8 +359,11 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                     Row(Modifier.fillMaxSize()) {
                         when (state.currentTab) {
                             AppTab.CHAT -> ChatScreen(
-                                state = state, onSend = viewModel::sendMessage, onStop = viewModel::stopAgent,
+                                state = state,
+                                onSend = viewModel::sendMessage,
+                                onStop = viewModel::stopAgent,
                                 onRetryTurn = viewModel::retryTurn,
+                                onContinueTurn = viewModel::continueInterruptedTurn,
                                 onReadWorkspaceFile = viewModel::readFileContent,
                                 onOpenWorkspace = {
                                     state.activeProject?.id?.let(viewModel::openWorkspaceProject)
@@ -363,6 +371,8 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                                 },
                                 onOpenProjectPicker = viewModel::openProjectPicker,
                                 onOpenProviderPicker = viewModel::openProviderPicker,
+                                onSelectModel = viewModel::selectModelForActiveProvider,
+                                onToggleDeepThink = viewModel::setDeepThinkEnabled,
                                 onOpenFileTree = viewModel::openFileTreeSheet
                             )
                             AppTab.WORKSPACE -> WorkspaceScreen(
@@ -407,11 +417,16 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                                 providerProfiles = state.providerProfiles,
                                 activeProviderProfileId = state.activeProviderProfile?.id,
                                 onSaveCapabilities = viewModel::saveCapabilities,
+                                onToggleDeepThink = viewModel::setDeepThinkEnabled,
                                 onSaveGeneration = viewModel::saveGenerationParams,
                                 onOpenProjectPicker = viewModel::openProjectPicker,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSelectProvider = viewModel::selectProviderProfile,
-                                onAddProvider = viewModel::requestAddProvider,
+                                onSelectProviderAndModel = viewModel::selectProviderAndModel,
+                                onAddModelsToProvider = viewModel::addModelsToProvider,
+                                onRemoveModelFromProvider = viewModel::removeModelFromProvider,
+                                onQuickAddPreset = { preset -> viewModel.requestAddProvider(preset) },
+                                onAddProvider = { viewModel.requestAddProvider() },
                                 onEditProvider = viewModel::requestEditProvider,
                                 onDeleteProvider = viewModel::deleteProviderProfile
                             )
@@ -442,7 +457,9 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
             profiles = state.providerProfiles,
             activeProfileId = state.activeProviderProfile?.id,
             onSelect = { profile -> viewModel.selectProviderProfile(profile) },
-            onAddRequested = viewModel::requestAddProvider,
+            onSelectModel = viewModel::selectProviderAndModel,
+            onAddModel = viewModel::addModelsToProvider,
+            onAddRequested = { viewModel.requestAddProvider() },
             onEditRequested = viewModel::requestEditProvider,
             onDelete = viewModel::deleteProviderProfile,
             onDismiss = viewModel::dismissProviderPicker
@@ -452,8 +469,12 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
     if (state.showProviderForm) {
         ProviderFormDialog(
             editing = state.providerFormEditing,
+            initialPreset = state.providerFormPreset,
+            onFetchModels = viewModel::fetchModelsForEndpoint,
             onDismiss = viewModel::dismissProviderForm,
-            onSave = { name, baseUrl, apiKey, model -> viewModel.saveProviderProfile(name, baseUrl, apiKey, model) }
+            onSave = { name, baseUrl, apiKey, model, models ->
+                viewModel.saveProviderProfile(name, baseUrl, apiKey, model, models)
+            }
         )
     }
 

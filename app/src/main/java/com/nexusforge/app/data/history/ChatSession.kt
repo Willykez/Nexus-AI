@@ -19,6 +19,8 @@ data class PersistedMessage(
     val text: String,
     val toolSummaries: List<String> = emptyList(), // e.g. "write_file Task.kt — done"
     val isError: Boolean = false,
+    val isInterrupted: Boolean = false,
+    val reasoningText: String = "",
     val toolChips: List<PersistedToolChip> = emptyList(),
     val modelLabel: String? = null,
     val timestamp: Long? = null
