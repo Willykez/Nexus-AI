@@ -209,7 +209,10 @@ class AiClient(private val config: ProviderConfig) {
                         val modelsArr = root.jsonObject["models"]?.jsonArray
                         val ids = buildList {
                             dataArr?.forEach { elem ->
-                                elem.jsonObject["id"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+                                elem.jsonObject["id"]?.jsonPrimitive?.content?.trim()
+                                    ?.removePrefix("models/")
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let(::add)
                             }
                             if (isEmpty()) {
                                 modelsArr?.forEach { elem ->
@@ -220,7 +223,11 @@ class AiClient(private val config: ProviderConfig) {
                                         ?.let(::add)
                                 }
                             }
-                        }.distinct().sorted()
+                        }.distinct().sortedWith(
+                            compareByDescending<String> { it.contains("gemini-4", ignoreCase = true) || it.contains("gpt-4.1", ignoreCase = true) }
+                                .thenByDescending { it.contains("gemini-3.8", ignoreCase = true) || it.contains("gemini-3", ignoreCase = true) }
+                                .thenBy { it }
+                        )
                         ids to elapsedMs
                     }
                 }

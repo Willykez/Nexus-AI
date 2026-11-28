@@ -380,7 +380,7 @@ fun ProviderFormDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(discoveredModels.take(30)) { modelId ->
+                            items(discoveredModels) { modelId ->
                                 val added = modelId in modelsList
                                 FilterChip(
                                     selected = added,

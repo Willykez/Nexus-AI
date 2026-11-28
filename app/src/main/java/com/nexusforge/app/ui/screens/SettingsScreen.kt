@@ -459,7 +459,7 @@ fun SettingsScreen(
                         value = addModelsInput,
                         onValueChange = { addModelsInput = it },
                         label = { Text("Model IDs") },
-                        placeholder = { Text("gpt-4o, o3-mini") },
+                        placeholder = { Text("gemini-4-hydrogen, gemini-3.8-flash") },
                         singleLine = false,
                         maxLines = 3,
                         shape = RoundedCornerShape(10.dp),

@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -786,6 +787,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val text = StringBuilder()
                 val reasoning = StringBuilder()
                 val calls = linkedMapOf<Int, MutablePendingCall>()
+                var deltaExtraContent: JsonElement? = null
                 var streamError: String? = null
 
                 val request = ChatRequest(
@@ -810,6 +812,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 throw IllegalStateException(msg)
                             }
                             val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            delta.extraContent?.let { deltaExtraContent = it }
                             val reasoningChunk = delta.reasoningContent ?: delta.reasoning
                             if (!reasoningChunk.isNullOrEmpty()) {
                                 reasoning.append(reasoningChunk)
@@ -825,6 +828,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
                                 part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
                                 part.function?.arguments?.let { holder.arguments.append(it) }
+                                part.extraContent?.let { holder.extraContent = it }
                             }
                             if (!delta.toolCalls.isNullOrEmpty()) {
                                 updateMessage(assistant.id) { msg ->
@@ -909,10 +913,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val toolCalls = sortedCalls.mapIndexed { position, (index, c) ->
                     val id = c.id.ifBlank { "call_${index}_$position" }
                     val name = c.name.ifBlank { "unknown_tool" }
-                    ToolCall(id, "function", FunctionCall(name, c.arguments.toString()))
+                    val extra = c.extraContent ?: if (position == 0) deltaExtraContent else null
+                    ToolCall(id, "function", FunctionCall(name, c.arguments.toString()), extraContent = extra)
                 }
 
-                apiMessages.add(ChatMessage(role = "assistant", content = text.toString().ifBlank { null }, toolCalls = toolCalls.ifEmpty { null }))
+                apiMessages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        content = text.toString().ifBlank { null },
+                        toolCalls = toolCalls.ifEmpty { null },
+                        extraContent = if (toolCalls.isEmpty()) deltaExtraContent else null
+                    )
+                )
 
                 if (toolCalls.isEmpty()) {
                     _state.update { it.copy(statusLabel = "Idle") }
@@ -1064,6 +1076,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         var id: String = ""
         var name: String = ""
         val arguments = StringBuilder()
+        var extraContent: JsonElement? = null
     }
 
     // ---------- Workspace ----------

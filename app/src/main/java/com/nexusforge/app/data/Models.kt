@@ -2,6 +2,7 @@ package com.nexusforge.app.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
@@ -13,14 +14,16 @@ data class ChatMessage(
     val content: String? = null,
     @SerialName("tool_calls") val toolCalls: List<ToolCall>? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    @SerialName("extra_content") val extraContent: JsonElement? = null
 )
 
 @Serializable
 data class ToolCall(
     val id: String,
     val type: String = "function",
-    val function: FunctionCall
+    val function: FunctionCall,
+    @SerialName("extra_content") val extraContent: JsonElement? = null
 )
 
 @Serializable
@@ -70,7 +73,8 @@ data class ChunkDelta(
     val content: String? = null,
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     val reasoning: String? = null,
-    @SerialName("tool_calls") val toolCalls: List<ChunkToolCall>? = null
+    @SerialName("tool_calls") val toolCalls: List<ChunkToolCall>? = null,
+    @SerialName("extra_content") val extraContent: JsonElement? = null
 )
 
 @Serializable
@@ -78,7 +82,8 @@ data class ChunkToolCall(
     val index: Int = 0,
     val id: String? = null,
     val type: String? = null,
-    val function: ChunkFunctionCall? = null
+    val function: ChunkFunctionCall? = null,
+    @SerialName("extra_content") val extraContent: JsonElement? = null
 )
 
 @Serializable

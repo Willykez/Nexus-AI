@@ -105,12 +105,18 @@ class SettingsStore(private val context: Context) {
             ProviderPreset(
                 name = "OpenAI",
                 baseUrl = "https://api.openai.com/v1",
-                models = listOf("gpt-4o", "gpt-4o-mini", "o3-mini", "gpt-4.1")
+                models = listOf("gpt-4.1", "gpt-4o", "gpt-4o-mini", "o3-mini")
             ),
             ProviderPreset(
                 name = "Gemini",
                 baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-                models = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+                models = listOf(
+                    "gemini-4-hydrogen",
+                    "gemini-4-neon",
+                    "gemini-4-carbon",
+                    "gemini-3.8-flash",
+                    "gemini-3.5-flash-lite"
+                )
             ),
             ProviderPreset(
                 name = "DeepSeek",
@@ -121,10 +127,11 @@ class SettingsStore(private val context: Context) {
                 name = "OpenRouter",
                 baseUrl = "https://openrouter.ai/api/v1",
                 models = listOf(
+                    "google/gemini-4-hydrogen",
+                    "google/gemini-3.8-flash",
                     "anthropic/claude-sonnet-4",
-                    "openai/gpt-4o",
-                    "deepseek/deepseek-r1",
-                    "google/gemini-2.5-pro"
+                    "openai/gpt-4.1",
+                    "deepseek/deepseek-r1"
                 )
             ),
             ProviderPreset(

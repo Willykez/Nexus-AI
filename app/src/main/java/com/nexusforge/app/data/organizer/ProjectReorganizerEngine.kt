@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import org.json.JSONObject
 
 private const val MAX_ORGANIZER_ROUNDS = 20
@@ -108,6 +109,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                 val text = StringBuilder()
                 val reasoning = StringBuilder()
                 val calls = linkedMapOf<Int, PendingCall>()
+                var deltaExtraContent: JsonElement? = null
                 var streamError: String? = null
 
                 val request = ChatRequest(
@@ -130,6 +132,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                                 throw IllegalStateException(err.message ?: err.code ?: "Provider stream error")
                             }
                             val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            delta.extraContent?.let { deltaExtraContent = it }
                             val reasoningChunk = delta.reasoningContent ?: delta.reasoning
                             if (!reasoningChunk.isNullOrEmpty()) {
                                 reasoning.append(reasoningChunk)
@@ -144,6 +147,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                                 part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
                                 part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
                                 part.function?.arguments?.let { holder.arguments.append(it) }
+                                part.extraContent?.let { holder.extraContent = it }
                             }
                             if (!delta.toolCalls.isNullOrEmpty()) {
                                 emit(Event.StepUpdated(stepMessage.id) { msg ->
@@ -225,14 +229,16 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                 val toolCalls = sortedCalls.mapIndexed { position, (index, c) ->
                     val id = c.id.ifBlank { "org_${index}_$position" }
                     val name = c.name.ifBlank { "unknown_tool" }
-                    ToolCall(id, "function", FunctionCall(name, c.arguments.toString()))
+                    val extra = c.extraContent ?: if (position == 0) deltaExtraContent else null
+                    ToolCall(id, "function", FunctionCall(name, c.arguments.toString()), extraContent = extra)
                 }
 
                 apiMessages.add(
                     ChatMessage(
                         role = "assistant",
                         content = text.toString().ifBlank { null },
-                        toolCalls = toolCalls.ifEmpty { null }
+                        toolCalls = toolCalls.ifEmpty { null },
+                        extraContent = if (toolCalls.isEmpty()) deltaExtraContent else null
                     )
                 )
 
@@ -387,5 +393,6 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
         var id: String = ""
         var name: String = ""
         val arguments = StringBuilder()
+        var extraContent: JsonElement? = null
     }
 }
