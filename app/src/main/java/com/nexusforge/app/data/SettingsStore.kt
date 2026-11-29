@@ -50,7 +50,7 @@ class SettingsStore(private val context: Context) {
                 zipEnabled = prefs[Keys.zipEnabled] ?: true
             ),
             temperature = prefs[Keys.temperature]?.toFloatOrNull() ?: 0.2f,
-            maxOutputTokens = prefs[Keys.maxTokens]?.toIntOrNull() ?: 8192,
+            maxOutputTokens = prefs[Keys.maxTokens]?.toIntOrNull() ?: 16384,
             themeMode = when (prefs[Keys.themeMode]) {
                 "light" -> ThemeMode.LIGHT
                 "dark" -> ThemeMode.DARK

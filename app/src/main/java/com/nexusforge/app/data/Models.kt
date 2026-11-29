@@ -64,7 +64,8 @@ data class ChatResponseChunk(
 data class ChunkChoice(
     val index: Int = 0,
     val delta: ChunkDelta = ChunkDelta(),
-    @SerialName("finish_reason") val finishReason: String? = null
+    @SerialName("finish_reason") val finishReason: String? = null,
+    @SerialName("extra_content") val extraContent: JsonElement? = null
 )
 
 @Serializable
@@ -79,7 +80,7 @@ data class ChunkDelta(
 
 @Serializable
 data class ChunkToolCall(
-    val index: Int = 0,
+    val index: Int? = null,
     val id: String? = null,
     val type: String? = null,
     val function: ChunkFunctionCall? = null,

@@ -454,12 +454,13 @@ fun AgentTurnBubble(
                 }
             }
 
-            // Error / Interrupted banner with Continue (for mid-stream drops) and Retry actions
-            if (hasError && !isStreamingTurn) {
+            // Error / Interrupted banner with Continue (for mid-stream or post-thought pauses) and Retry actions
+            if ((hasError || isInterrupted) && !isStreamingTurn) {
+                val bannerColor = if (hasError) ErrorRed else AccentAmber
                 Surface(
-                    color = ErrorRed.copy(alpha = 0.10f),
+                    color = bannerColor.copy(alpha = 0.10f),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -472,13 +473,17 @@ fun AgentTurnBubble(
                         Icon(
                             imageVector = Icons.Default.ErrorOutline,
                             contentDescription = null,
-                            tint = ErrorRed,
+                            tint = bannerColor,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isInterrupted) "Connection paused — partial output kept." else "Something went wrong on this turn.",
+                            text = when {
+                                isInterrupted && !hasError -> "Paused before finishing — tap Continue to proceed."
+                                isInterrupted -> "Connection paused — partial output kept."
+                                else -> "Something went wrong on this turn."
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = ErrorRed,
+                            color = bannerColor,
                             modifier = Modifier.weight(1f)
                         )
                         if (isInterrupted) {

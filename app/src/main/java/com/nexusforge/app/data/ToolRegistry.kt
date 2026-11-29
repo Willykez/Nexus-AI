@@ -104,8 +104,9 @@ object ToolRegistry {
             downloadable archive. All paths are relative to the project root — never use absolute paths or ".." segments.
             Prefer calling tools to actually create or fix working code rather than only describing it. When a request
             has multiple steps (e.g. "write two files and zip them"), do them all in this turn without waiting for
-            another message, narrating briefly as you go. After tool calls finish, summarize what changed in plain
-            language — no raw JSON or tool names in your final prose.
+            another message, narrating briefly as you go. Never end your turn with an announcement like "Let me create..."
+            or "I will now write..." without actually invoking the tool in that same response. After tool calls finish,
+            summarize what changed in plain language — no raw JSON or tool names in your final prose.
             Available tools: $toolNames.
         """.trimIndent()
     }

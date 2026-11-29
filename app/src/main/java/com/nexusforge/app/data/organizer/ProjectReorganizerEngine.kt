@@ -4,6 +4,7 @@ import com.nexusforge.app.data.AiClient
 import com.nexusforge.app.data.ChatMessage
 import com.nexusforge.app.data.ChatRequest
 import com.nexusforge.app.data.ChatResponseChunk
+import com.nexusforge.app.data.ChunkToolCall
 import com.nexusforge.app.data.FunctionCall
 import com.nexusforge.app.data.Project
 import com.nexusforge.app.data.ProviderConfig
@@ -131,7 +132,9 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                             chunk.error?.let { err ->
                                 throw IllegalStateException(err.message ?: err.code ?: "Provider stream error")
                             }
-                            val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            val choice = chunk.choices.firstOrNull() ?: return@collect
+                            choice.extraContent?.let { deltaExtraContent = it }
+                            val delta = choice.delta
                             delta.extraContent?.let { deltaExtraContent = it }
                             val reasoningChunk = delta.reasoningContent ?: delta.reasoning
                             if (!reasoningChunk.isNullOrEmpty()) {
@@ -143,7 +146,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                                 emit(Event.StepUpdated(stepMessage.id) { it.copy(text = text.toString()) })
                             }
                             delta.toolCalls?.forEach { part ->
-                                val holder = calls.getOrPut(part.index) { PendingCall() }
+                                val holder = resolvePendingCallSlot(calls, part)
                                 part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
                                 part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
                                 part.function?.arguments?.let { holder.arguments.append(it) }
@@ -227,10 +230,16 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
 
                 val sortedCalls = calls.entries.sortedBy { it.key }
                 val toolCalls = sortedCalls.mapIndexed { position, (index, c) ->
-                    val id = c.id.ifBlank { "org_${index}_$position" }
+                    val id = c.id.ifBlank { "org_r${round}_${index}_$position" }
                     val name = c.name.ifBlank { "unknown_tool" }
                     val extra = c.extraContent ?: if (position == 0) deltaExtraContent else null
                     ToolCall(id, "function", FunctionCall(name, c.arguments.toString()), extraContent = extra)
+                }
+
+                if (toolCalls.isEmpty() && text.isBlank()) {
+                    val summary = buildSummary(filesRead, filesWritten, filesMoved, filesDeleted)
+                    emit(Event.Completed(summary))
+                    return@flow
                 }
 
                 apiMessages.add(
@@ -258,7 +267,7 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                             ToolRegistry.DELETE_FILE -> filesDeleted++
                         }
                     }
-                    apiMessages.add(ChatMessage(role = "tool", content = outcome.result, toolCallId = call.id, name = call.function.name))
+                    apiMessages.add(ChatMessage(role = "tool", content = outcome.result.ifEmpty { "(empty)" }, toolCallId = call.id))
 
                     emit(Event.StepUpdated(stepMessage.id) { msg ->
                         val updated = msg.toolChips.toMutableList()
@@ -387,6 +396,51 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
             }
         }
         return out.toString()
+    }
+
+    private fun resolvePendingCallSlot(
+        calls: LinkedHashMap<Int, PendingCall>,
+        part: ChunkToolCall
+    ): PendingCall {
+        val incomingId = part.id?.takeIf { it.isNotBlank() }
+        if (incomingId != null) {
+            calls.values.find { it.id == incomingId }?.let { return it }
+            val idx = part.index
+            if (idx != null) {
+                val existing = calls[idx]
+                if (existing == null || existing.id.isBlank()) {
+                    return calls.getOrPut(idx) { PendingCall() }
+                }
+            }
+            val nextKey = (calls.keys.maxOrNull() ?: -1) + 1
+            return calls.getOrPut(nextKey) { PendingCall() }
+        }
+
+        val idx = part.index
+        if (idx != null) {
+            val existing = calls[idx]
+            val incomingName = part.function?.name?.takeIf { it.isNotBlank() }
+            if (existing != null && incomingName != null && existing.name.isNotBlank() &&
+                existing.arguments.toString().trim().endsWith("}")
+            ) {
+                val nextKey = (calls.keys.maxOrNull() ?: -1) + 1
+                return calls.getOrPut(nextKey) { PendingCall() }
+            }
+            return calls.getOrPut(idx) { PendingCall() }
+        }
+
+        val lastKey = calls.keys.lastOrNull()
+        if (lastKey != null) {
+            val last = calls[lastKey]!!
+            val incomingName = part.function?.name?.takeIf { it.isNotBlank() }
+            if (incomingName != null && last.name.isNotBlank() &&
+                last.arguments.toString().trim().endsWith("}")
+            ) {
+                return calls.getOrPut(lastKey + 1) { PendingCall() }
+            }
+            return last
+        }
+        return calls.getOrPut(0) { PendingCall() }
     }
 
     private class PendingCall {

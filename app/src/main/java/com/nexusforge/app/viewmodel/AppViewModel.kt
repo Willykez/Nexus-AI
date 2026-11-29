@@ -11,6 +11,7 @@ import com.nexusforge.app.data.CapabilityFlags
 import com.nexusforge.app.data.ChatMessage
 import com.nexusforge.app.data.ChatRequest
 import com.nexusforge.app.data.ChatResponseChunk
+import com.nexusforge.app.data.ChunkToolCall
 import com.nexusforge.app.data.FileNode
 import com.nexusforge.app.data.FunctionCall
 import com.nexusforge.app.data.Project
@@ -565,13 +566,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         agentJob = viewModelScope.launch {
-            if (partial.isNotBlank()) {
+            if (partial.isNotBlank() && apiMessages.lastOrNull()?.role != "assistant") {
                 apiMessages.add(ChatMessage(role = "assistant", content = partial))
             }
             apiMessages.add(
                 ChatMessage(
                     role = "user",
-                    content = "The connection was interrupted mid-response. Continue cleanly from where you stopped without repeating prior text."
+                    content = "Continue directly from where you paused — call the required tool or finish your response without repeating prior text."
                 )
             )
             runAgentLoop(engine, providerProfile)
@@ -775,6 +776,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         try {
             var round = 0
+            var autoContinueCount = 0
+            var anyReadToolExecuted = false
+            var anyWriteToolExecuted = false
             while (round < MAX_AGENT_ROUNDS) {
                 round++
                 val assistant = UiChatMessage(
@@ -788,6 +792,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val reasoning = StringBuilder()
                 val calls = linkedMapOf<Int, MutablePendingCall>()
                 var deltaExtraContent: JsonElement? = null
+                var finishReason: String? = null
                 var streamError: String? = null
 
                 val request = ChatRequest(
@@ -811,7 +816,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 val msg = err.message ?: err.code ?: "Provider stream error"
                                 throw IllegalStateException(msg)
                             }
-                            val delta = chunk.choices.firstOrNull()?.delta ?: return@collect
+                            val choice = chunk.choices.firstOrNull() ?: return@collect
+                            choice.finishReason?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                            choice.extraContent?.let { deltaExtraContent = it }
+                            val delta = choice.delta
                             delta.extraContent?.let { deltaExtraContent = it }
                             val reasoningChunk = delta.reasoningContent ?: delta.reasoning
                             if (!reasoningChunk.isNullOrEmpty()) {
@@ -824,7 +832,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 updateMessage(assistant.id) { it.copy(text = text.toString()) }
                             }
                             delta.toolCalls?.forEach { part ->
-                                val holder = calls.getOrPut(part.index) { MutablePendingCall() }
+                                val holder = resolvePendingCallSlot(calls, part)
                                 part.id?.takeIf { it.isNotBlank() }?.let { holder.id = it }
                                 part.function?.name?.takeIf { it.isNotBlank() }?.let { holder.name = it }
                                 part.function?.arguments?.let { holder.arguments.append(it) }
@@ -905,35 +913,106 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _state.update { it.copy(statusLabel = "Error", error = streamError) }
-                    _snackbar.emit(streamError)
                     break
                 }
 
                 val sortedCalls = calls.entries.sortedBy { it.key }
                 val toolCalls = sortedCalls.mapIndexed { position, (index, c) ->
-                    val id = c.id.ifBlank { "call_${index}_$position" }
+                    val id = c.id.ifBlank { "call_r${round}_${index}_$position" }
                     val name = c.name.ifBlank { "unknown_tool" }
                     val extra = c.extraContent ?: if (position == 0) deltaExtraContent else null
                     ToolCall(id, "function", FunctionCall(name, c.arguments.toString()), extraContent = extra)
                 }
 
-                apiMessages.add(
-                    ChatMessage(
-                        role = "assistant",
-                        content = text.toString().ifBlank { null },
-                        toolCalls = toolCalls.ifEmpty { null },
-                        extraContent = if (toolCalls.isEmpty()) deltaExtraContent else null
-                    )
-                )
+                val rawText = text.toString()
+                val answerOnly = stripThinkTags(rawText)
 
                 if (toolCalls.isEmpty()) {
+                    if (answerOnly.isBlank()) {
+                        // Never push an empty assistant message (content = null, tool_calls = null) to apiMessages
+                        if (autoContinueCount < 2 && (reasoning.isNotEmpty() || rawText.isNotBlank() || finishReason == "length")) {
+                            autoContinueCount++
+                            _state.update { it.copy(statusLabel = "Continuing after thinking…") }
+                            apiMessages.add(
+                                ChatMessage(
+                                    role = "user",
+                                    content = "You stopped after thinking without calling a tool or answering. Execute the next tool call or output your response now."
+                                )
+                            )
+                            continue
+                        }
+                        updateMessage(assistant.id) {
+                            it.copy(
+                                text = it.text.ifBlank { "Paused after thinking without a response." },
+                                isInterrupted = true
+                            )
+                        }
+                        _state.update { it.copy(statusLabel = "Paused") }
+                        break
+                    }
+
+                    apiMessages.add(
+                        ChatMessage(
+                            role = "assistant",
+                            content = rawText,
+                            extraContent = deltaExtraContent
+                        )
+                    )
+
+                    if (finishReason == "length" && autoContinueCount < 2) {
+                        autoContinueCount++
+                        _state.update { it.copy(statusLabel = "Continuing response…") }
+                        apiMessages.add(
+                            ChatMessage(
+                                role = "user",
+                                content = "Continue directly from where you stopped without repeating prior text."
+                            )
+                        )
+                        continue
+                    }
+
+                    if (anyReadToolExecuted && !anyWriteToolExecuted && settings.capabilities.fileReadWriteEnabled &&
+                        looksLikePreActionStub(answerOnly) && autoContinueCount < 1
+                    ) {
+                        autoContinueCount++
+                        _state.update { it.copy(statusLabel = "Applying changes…") }
+                        apiMessages.add(
+                            ChatMessage(
+                                role = "user",
+                                content = "Go ahead and perform those file changes now using the write_file tool."
+                            )
+                        )
+                        continue
+                    }
+
+                    if (finishReason == "length") {
+                        updateMessage(assistant.id) { it.copy(isInterrupted = true) }
+                    }
                     _state.update { it.copy(statusLabel = "Idle") }
                     break
                 }
 
+                apiMessages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        content = rawText.ifBlank { null },
+                        toolCalls = toolCalls
+                    )
+                )
+
                 toolCalls.forEachIndexed { position, call ->
+                    when (call.function.name) {
+                        ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES -> anyReadToolExecuted = true
+                        ToolRegistry.WRITE_FILE -> anyWriteToolExecuted = true
+                    }
                     val exec = executeTool(engine, call, settings.capabilities)
-                    apiMessages.add(ChatMessage(role = "tool", content = exec.result, toolCallId = call.id, name = call.function.name))
+                    apiMessages.add(
+                        ChatMessage(
+                            role = "tool",
+                            content = exec.result.ifEmpty { "(empty file)" },
+                            toolCallId = call.id
+                        )
+                    )
                     updateMessage(assistant.id) { msg ->
                         val updatedChips = msg.toolChips.toMutableList()
                         val targetIdx = if (position < updatedChips.size) position else updatedChips.indexOfFirst {
@@ -1070,6 +1149,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return out.toString()
+    }
+
+    private fun resolvePendingCallSlot(
+        calls: LinkedHashMap<Int, MutablePendingCall>,
+        part: ChunkToolCall
+    ): MutablePendingCall {
+        val incomingId = part.id?.takeIf { it.isNotBlank() }
+        if (incomingId != null) {
+            calls.values.find { it.id == incomingId }?.let { return it }
+            val idx = part.index
+            if (idx != null) {
+                val existing = calls[idx]
+                if (existing == null || existing.id.isBlank()) {
+                    return calls.getOrPut(idx) { MutablePendingCall() }
+                }
+            }
+            val nextKey = (calls.keys.maxOrNull() ?: -1) + 1
+            return calls.getOrPut(nextKey) { MutablePendingCall() }
+        }
+
+        val idx = part.index
+        if (idx != null) {
+            val existing = calls[idx]
+            val incomingName = part.function?.name?.takeIf { it.isNotBlank() }
+            if (existing != null && incomingName != null && existing.name.isNotBlank() &&
+                existing.arguments.toString().trim().endsWith("}")
+            ) {
+                val nextKey = (calls.keys.maxOrNull() ?: -1) + 1
+                return calls.getOrPut(nextKey) { MutablePendingCall() }
+            }
+            return calls.getOrPut(idx) { MutablePendingCall() }
+        }
+
+        val lastKey = calls.keys.lastOrNull()
+        if (lastKey != null) {
+            val last = calls[lastKey]!!
+            val incomingName = part.function?.name?.takeIf { it.isNotBlank() }
+            if (incomingName != null && last.name.isNotBlank() &&
+                last.arguments.toString().trim().endsWith("}")
+            ) {
+                val nextKey = lastKey + 1
+                return calls.getOrPut(nextKey) { MutablePendingCall() }
+            }
+            return last
+        }
+        return calls.getOrPut(0) { MutablePendingCall() }
+    }
+
+    private fun stripThinkTags(raw: String): String {
+        val closedRemoved = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+        val openIdx = closedRemoved.indexOf("<think>", ignoreCase = true)
+        return (if (openIdx >= 0) closedRemoved.substring(0, openIdx) else closedRemoved).trim()
+    }
+
+    private fun looksLikePreActionStub(answer: String): Boolean {
+        val trimmed = answer.trim()
+        if (trimmed.isEmpty() || trimmed.length > 500) return false
+        val lower = trimmed.lowercase()
+        val intentPhrases = listOf(
+            "let me create", "let me write", "let me update", "let me fix",
+            "let me build", "let me combine", "let me unify", "let me implement",
+            "i will now create", "i will now write", "i will now update", "i will now fix",
+            "i'll now create", "i'll now write", "i'll create", "i'll write",
+            "now let me", "next, i'll", "next i'll"
+        )
+        return intentPhrases.any { lower.contains(it) } || lower.endsWith(":")
     }
 
     private class MutablePendingCall {
@@ -1397,7 +1542,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                         organizerResultSummary = event.message
                                     )
                                 }
-                                _snackbar.emit(event.message)
                             }
                             is ProjectReorganizerEngine.Event.Completed -> {
                                 _state.update {
@@ -1503,7 +1647,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                         organizerResultSummary = progress.message
                                     )
                                 }
-                                _snackbar.emit(progress.message)
                             }
                             is ProjectDumpEngine.Progress.Done -> {
                                 _state.update {
