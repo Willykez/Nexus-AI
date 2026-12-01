@@ -1,8 +1,21 @@
 package com.nexusforge.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +23,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +56,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -55,6 +71,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,7 +79,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -71,6 +91,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nexusforge.app.data.ProjectSource
 import com.nexusforge.app.data.SettingsStore
 import com.nexusforge.app.data.ToolChip
@@ -87,6 +108,7 @@ import com.nexusforge.app.ui.theme.ErrorRed
 import com.nexusforge.app.ui.theme.MonoFamily
 import com.nexusforge.app.ui.theme.SuccessGreen
 import com.nexusforge.app.viewmodel.AppUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class HeroSuggestion(val icon: ImageVector, val title: String, val subtitle: String, val prompt: String)
@@ -235,6 +257,21 @@ fun ChatScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = state.isAgentRunning,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+        ) {
+            AgentExecutionHud(
+                step = state.agentStep,
+                maxSteps = state.agentMaxSteps,
+                filesTouched = state.agentFilesTouched,
+                startedAtMs = state.agentStartedAtMs,
+                statusLabel = state.statusLabel,
+                onStop = onStop
+            )
+        }
+
         if (state.messages.isEmpty()) {
             EmptyChatHint(
                 projectName = state.activeProject?.name,
@@ -254,7 +291,10 @@ fun ChatScreen(
                         when (turn) {
                             is ChatTurn.User -> UserChatBubble(
                                 message = turn.message,
-                                onExpandCode = ::openExpandedMarkdownCode
+                                onExpandCode = ::openExpandedMarkdownCode,
+                                onReusePrompt = { promptText ->
+                                    draft = TextFieldValue(promptText, TextRange(promptText.length))
+                                }
                             )
                             is ChatTurn.Agent -> AgentTurnBubble(
                                 steps = turn.steps,
@@ -325,7 +365,7 @@ fun ChatScreen(
 
                     if (state.isAgentRunning) {
                         item(key = "agent_status_row") {
-                            StatusRow(state.statusLabel)
+                            StatusRow(label = state.statusLabel)
                         }
                     }
                 }
@@ -333,8 +373,11 @@ fun ChatScreen(
                 // Floating Jump-to-latest pill when scrolled up
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !isNearBottom && turns.size > 1,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = scaleIn(
+                        initialScale = 0.8f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                    ) + fadeIn(tween(160)),
+                    exit = scaleOut(targetScale = 0.8f, animationSpec = tween(120)) + fadeOut(tween(120)),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 10.dp)
@@ -369,9 +412,21 @@ fun ChatScreen(
         val deepThinkEnabled = state.settings?.deepThinkEnabled ?: true
         var modelMenuOpen by remember { mutableStateOf(false) }
 
-        if (mention != null) {
-            MentionPopup(query = mention.query, results = mentionResults, onPick = ::pickMention)
-        } else if (state.messages.isEmpty() && !state.isAgentRunning) {
+        AnimatedVisibility(
+            visible = mention != null,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(160)),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(120))
+        ) {
+            mention?.let { activeMention ->
+                MentionPopup(query = activeMention.query, results = mentionResults, onPick = ::pickMention)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = mention == null && state.messages.isEmpty() && !state.isAgentRunning,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(160)),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(120))
+        ) {
             QuickChipsRow(onPick = { draft = TextFieldValue(it, TextRange(it.length)) })
         }
 
@@ -416,6 +471,11 @@ fun ChatScreen(
 
                     // In-chat Model Switcher dropdown -> change model directly without visiting Settings
                     if (profile != null) {
+                        val switcherChevron by animateFloatAsState(
+                            targetValue = if (modelMenuOpen) 180f else 0f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "model_switcher_chevron"
+                        )
                         Box {
                             Surface(
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -442,7 +502,9 @@ fun ChatScreen(
                                         imageVector = Icons.Default.ExpandMore,
                                         contentDescription = "Switch model",
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .graphicsLayer { rotationZ = switcherChevron }
                                     )
                                 }
                             }
@@ -591,11 +653,146 @@ private fun ProjectChip(name: String, isAttached: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun StatusRow(label: String) {
+private fun AgentExecutionHud(
+    step: Int,
+    maxSteps: Int,
+    filesTouched: Int,
+    startedAtMs: Long,
+    statusLabel: String,
+    onStop: () -> Unit
+) {
+    var elapsedSec by remember(startedAtMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(startedAtMs) {
+        if (startedAtMs > 0L) {
+            while (true) {
+                elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+                delay(500L)
+            }
+        }
+    }
+    val pulseTransition = rememberInfiniteTransition(label = "hud_pulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
+        label = "hud_dot"
+    )
+    val elapsedLabel = remember(elapsedSec) {
+        if (elapsedSec >= 60L) "${elapsedSec / 60L}m ${elapsedSec % 60L}s" else "${elapsedSec}s"
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag("agent_execution_hud")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary.copy(alpha = dotAlpha),
+                shape = CircleShape,
+                modifier = Modifier.size(8.dp)
+            ) {}
+
+            if (step > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "Step $step/$maxSteps",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (filesTouched > 0) {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "$filesTouched edited",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SuccessGreen,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Text(
+                text = elapsedLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = MonoFamily,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                color = ErrorRed.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .clickable(onClick = onStop)
+                    .testTag("hud_stop_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = "Stop agent",
+                        tint = ErrorRed,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Stop",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ErrorRed
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(label: String, modifier: Modifier = Modifier) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -618,6 +815,9 @@ private fun StatusRow(label: String) {
     }
 }
 
+private val CAPABILITY_BADGES = listOf("Search", "Patch", "Multi-file", "Deep Think")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyChatHint(
     projectName: String?,
@@ -625,6 +825,8 @@ private fun EmptyChatHint(
     modifier: Modifier = Modifier,
     onSuggestionSelected: (String) -> Unit
 ) {
+    val glowColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+
     Column(
         modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.Center,
@@ -632,37 +834,74 @@ private fun EmptyChatHint(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(Brush.linearGradient(listOf(AccentForge, AccentAmber))),
+                .size(72.dp)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glowColor, Color.Transparent),
+                            radius = size.minDimension * 0.68f
+                        )
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.Terminal,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(26.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Brush.linearGradient(listOf(AccentForge, AccentAmber))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Terminal,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         Text("Nexus Coding Agent", style = MaterialTheme.typography.titleLarge)
 
         Text(
-            "Ask in plain language, type @ to reference a file, and watch live code edits stream in.",
+            "Ask in plain language, type @ to reference a file, and watch live searches, patches, and edits stream in.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
+            modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
         )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(bottom = 12.dp)
+        ) {
+            for (badge in CAPABILITY_BADGES) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
 
         if (!projectName.isNullOrBlank() || !providerName.isNullOrBlank()) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.padding(bottom = 18.dp)
+                modifier = Modifier.padding(bottom = 16.dp)
             ) {
                 Text(
                     text = listOfNotNull(projectName, providerName).joinToString(" · "),
@@ -696,7 +935,19 @@ private fun HeroCard(suggestion: HeroSuggestion, onClick: () -> Unit) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.05f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(8.dp),

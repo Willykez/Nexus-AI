@@ -164,11 +164,14 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                                                 if (!from.isNullOrBlank() && !to.isNullOrBlank()) "$from → $to"
                                                 else from ?: to
                                             }
+                                            ToolRegistry.SEARCH_IN_FILES -> extractPartialJsonString(argsStr, "query")
                                             else -> extractPartialJsonString(argsStr, "path")
                                         }
-                                        val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
-                                            extractPartialJsonString(argsStr, "content")
-                                        } else null
+                                        val liveCode = when (toolName) {
+                                            ToolRegistry.WRITE_FILE -> extractPartialJsonString(argsStr, "content")
+                                            ToolRegistry.PATCH_FILE -> extractPartialJsonString(argsStr, "replace")
+                                            else -> null
+                                        }
                                         ToolChip(
                                             toolName = toolName,
                                             path = path,
@@ -182,8 +185,8 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
 
                                 val active = calls.entries.lastOrNull()?.value?.name
                                 val phaseLabel = when (active) {
-                                    ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES -> "Reading & understanding project…"
-                                    ToolRegistry.WRITE_FILE, ToolRegistry.MOVE_FILE, ToolRegistry.DELETE_FILE -> "Reorganizing files…"
+                                    ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES, ToolRegistry.SEARCH_IN_FILES -> "Reading & understanding project…"
+                                    ToolRegistry.WRITE_FILE, ToolRegistry.PATCH_FILE, ToolRegistry.MOVE_FILE, ToolRegistry.DELETE_FILE -> "Reorganizing files…"
                                     else -> "Analyzing…"
                                 }
                                 emit(Event.StatsUpdated(phaseLabel, filesRead, filesWritten, filesMoved, filesDeleted))
@@ -261,8 +264,8 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                     val outcome = executeOrganizerTool(workspace, call)
                     if (!outcome.result.startsWith("Error")) {
                         when (call.function.name) {
-                            ToolRegistry.READ_FILE -> filesRead++
-                            ToolRegistry.WRITE_FILE -> filesWritten++
+                            ToolRegistry.READ_FILE, ToolRegistry.SEARCH_IN_FILES -> filesRead++
+                            ToolRegistry.WRITE_FILE, ToolRegistry.PATCH_FILE -> filesWritten++
                             ToolRegistry.MOVE_FILE -> filesMoved++
                             ToolRegistry.DELETE_FILE -> filesDeleted++
                         }
@@ -312,10 +315,23 @@ class ProjectReorganizerEngine(private val providerConfig: ProviderConfig) {
                 ToolRegistry.LIST_FILES -> {
                     ToolOutcome(workspace.listFilesAsText(args?.optString("path").orEmpty()))
                 }
+                ToolRegistry.SEARCH_IN_FILES -> {
+                    val query = args?.optString("query").orEmpty()
+                    val path = args?.optString("path").orEmpty()
+                    ToolOutcome(workspace.searchInFiles(query, path))
+                }
                 ToolRegistry.READ_FILE -> {
                     val path = args?.optString("path").orEmpty()
                     val content = workspace.readFile(path)
                     ToolOutcome(content, if (content.startsWith("Error")) null else content)
+                }
+                ToolRegistry.PATCH_FILE -> {
+                    val path = args?.optString("path").orEmpty()
+                    val search = args?.optString("search").orEmpty()
+                    val replace = args?.optString("replace").orEmpty()
+                    val result = workspace.patchFile(path, search, replace)
+                    val updated = runCatching { workspace.readFile(path) }.getOrNull()
+                    ToolOutcome(result, updated ?: replace)
                 }
                 ToolRegistry.WRITE_FILE -> {
                     val path = args?.optString("path").orEmpty()

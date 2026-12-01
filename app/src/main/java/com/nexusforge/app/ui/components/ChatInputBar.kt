@@ -1,5 +1,16 @@
 package com.nexusforge.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +34,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,13 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * A floating rounded input card — same shape language as Code-Organizer's chat input (borderless
- * text field inside a bordered pill, a bottom row for context + send) but with a few things
- * tightened up: the provider/project badge lives inline instead of needing a tap to reveal, the
- * send button swaps to a stop button while the agent is running instead of just disabling, and
- * the outer card itself scrolls internally past ~6 lines so a huge paste can never push the send
- * button off-screen. Takes a TextFieldValue (not a plain String) so the caller can track cursor
- * position for @ mention detection.
+ * A floating rounded input card — borderless text field inside a bordered pill, a bottom row
+ * for provider/model/project controls + send/stop button, with animated state transitions
+ * and internal scroll past ~6 lines so large pastes never push controls off-screen.
  */
 @Composable
 fun ChatInputBar(
@@ -51,6 +59,16 @@ fun ChatInputBar(
 ) {
     val canSend = !isRunning && value.text.isNotBlank()
 
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            canSend -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(220),
+        label = "input_border"
+    )
+
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxWidth()
@@ -58,12 +76,16 @@ fun ChatInputBar(
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                border = BorderStroke(1.dp, borderColor),
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 2.dp,
+                shadowElevation = if (isRunning || canSend) 4.dp else 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(4.dp)) {
+                Column(
+                    Modifier
+                        .padding(4.dp)
+                        .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                ) {
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
@@ -102,26 +124,39 @@ fun ChatInputBar(
 @Composable
 private fun SendButton(canSend: Boolean, isRunning: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
     val active = canSend || isRunning
+    val bgColor by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(180),
+        label = "send_bg"
+    )
     Box(
         modifier = Modifier
             .size(38.dp)
-            .background(
-                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                shape = CircleShape
-            ),
+            .background(color = bgColor, shape = CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (isRunning) {
-            IconButton(onClick = onStop) {
-                Icon(Icons.Default.Stop, contentDescription = "Stop", tint = MaterialTheme.colorScheme.onPrimary)
-            }
-        } else {
-            IconButton(onClick = onSend, enabled = canSend) {
-                Icon(
-                    Icons.Default.ArrowUpward,
-                    contentDescription = "Send",
-                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        AnimatedContent(
+            targetState = isRunning,
+            transitionSpec = {
+                (scaleIn(
+                    initialScale = 0.72f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                ) + fadeIn(tween(150))) togetherWith (scaleOut(targetScale = 0.72f, animationSpec = tween(120)) + fadeOut(tween(120)))
+            },
+            label = "send_stop_swap"
+        ) { running ->
+            if (running) {
+                IconButton(onClick = onStop) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop", tint = MaterialTheme.colorScheme.onPrimary)
+                }
+            } else {
+                IconButton(onClick = onSend, enabled = canSend) {
+                    Icon(
+                        Icons.Default.ArrowUpward,
+                        contentDescription = "Send",
+                        tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

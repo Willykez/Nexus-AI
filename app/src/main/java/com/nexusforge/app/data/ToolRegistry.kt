@@ -15,6 +15,8 @@ import kotlinx.serialization.json.put
 object ToolRegistry {
     const val READ_FILE = "read_file"
     const val WRITE_FILE = "write_file"
+    const val PATCH_FILE = "patch_file"
+    const val SEARCH_IN_FILES = "search_in_files"
     const val LIST_FILES = "list_files"
     const val ZIP_PROJECT = "zip_project"
     const val MOVE_FILE = "move_file"
@@ -46,6 +48,23 @@ object ToolRegistry {
         ), listOf("path", "content"))
     ))
 
+    private val patchFileTool = Tool(function = FunctionDescription(
+        PATCH_FILE, "Surgically replace an exact existing code block in a file with new code. Faster and safer than rewriting long files.",
+        schema(mapOf(
+            "path" to "Relative path of the existing file.",
+            "search" to "Exact multi-line text snippet currently in the file (must match uniquely).",
+            "replace" to "Replacement text."
+        ), listOf("path", "search", "replace"))
+    ))
+
+    private val searchInFilesTool = Tool(function = FunctionDescription(
+        SEARCH_IN_FILES, "Search for a symbol, text, or pattern across project files and return matching file paths and line numbers.",
+        schema(mapOf(
+            "query" to "Text or symbol name to search for (case-insensitive).",
+            "path" to "Optional relative directory or file path to narrow search."
+        ), listOf("query"))
+    ))
+
     private val listFilesTool = Tool(function = FunctionDescription(
         LIST_FILES, "List files and directories recursively in the active project.",
         schema(mapOf("path" to "Optional relative directory path. Empty or omitted means project root."), emptyList())
@@ -71,24 +90,34 @@ object ToolRegistry {
 
     /** Tools actually offered to the model this turn, respecting the user's capability toggles. */
     fun activeTools(flags: CapabilityFlags): List<Tool> = buildList {
+        add(listFilesTool)
+        add(searchInFilesTool)
         if (flags.fileReadWriteEnabled) {
             add(readFileTool)
+            add(patchFileTool)
             add(writeFileTool)
+            add(moveFileTool)
+            add(deleteFileTool)
         }
-        add(listFilesTool) // read-only listing is always available — there's nothing unsafe about it
         if (flags.zipEnabled) add(zipProjectTool)
     }
 
     /** Tools offered to the Organizer agent when restructuring an existing project. */
     fun organizerTools(): List<Tool> = listOf(
         listFilesTool,
+        searchInFilesTool,
         readFileTool,
+        patchFileTool,
         writeFileTool,
         moveFileTool,
         deleteFileTool
     )
 
-    fun systemPrompt(flags: CapabilityFlags, projectSource: ProjectSource): String {
+    fun systemPrompt(
+        flags: CapabilityFlags,
+        projectSource: ProjectSource,
+        projectTreeSnapshot: String? = null
+    ): String {
         val toolNames = activeTools(flags).joinToString(", ") { it.function.name }
         val sourceNote = when (projectSource) {
             is ProjectSource.Sandbox ->
@@ -98,16 +127,19 @@ object ToolRegistry {
                     "Every write is a real, permanent change to their files — read before you overwrite, and don't " +
                     "touch files you weren't asked about."
         }
+        val snapshotSection = if (!projectTreeSnapshot.isNullOrBlank()) {
+            "\n\nCurrent project layout snapshot:\n$projectTreeSnapshot"
+        } else ""
         return """
-            You are Nexus, an on-device AI coding agent embedded in an Android app. $sourceNote
-            You have native tools to read files, write files, list the project tree, and zip the project into a
-            downloadable archive. All paths are relative to the project root — never use absolute paths or ".." segments.
-            Prefer calling tools to actually create or fix working code rather than only describing it. When a request
-            has multiple steps (e.g. "write two files and zip them"), do them all in this turn without waiting for
-            another message, narrating briefly as you go. Never end your turn with an announcement like "Let me create..."
-            or "I will now write..." without actually invoking the tool in that same response. After tool calls finish,
-            summarize what changed in plain language — no raw JSON or tool names in your final prose.
-            Available tools: $toolNames.
+            You are Nexus, an expert autonomous AI coding agent embedded in an Android app. $sourceNote
+            You have native tools to search code, inspect files, apply surgical patches (`patch_file`) or write full files (`write_file`), move/delete files, list the project tree, and export ZIP archives.
+            All paths are relative to the project root — never use absolute paths or ".." segments.
+            Workflow best practices:
+            - Use `search_in_files` to quickly locate symbols or imports instead of guessing file paths.
+            - Read a file before modifying it; prefer `patch_file` for targeted edits on existing files and `write_file` for new files or major rewrites.
+            - Execute multi-step plans completely in one turn without pausing to ask or narrate future steps ("Let me create..." without calling the tool).
+            - After tool calls finish, give a concise plain-language summary of what changed — no raw JSON or internal tool names in prose.
+            Available tools: $toolNames.$snapshotSection
         """.trimIndent()
     }
 

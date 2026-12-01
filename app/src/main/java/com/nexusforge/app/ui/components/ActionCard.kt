@@ -1,12 +1,19 @@
 package com.nexusforge.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,12 +33,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.OpenInFull
@@ -50,9 +59,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -71,6 +80,8 @@ import kotlinx.coroutines.delay
 private fun iconFor(toolName: String) = when (toolName) {
     ToolRegistry.READ_FILE -> Icons.Default.Description
     ToolRegistry.WRITE_FILE -> Icons.Default.EditNote
+    ToolRegistry.PATCH_FILE -> Icons.Default.AutoFixHigh
+    ToolRegistry.SEARCH_IN_FILES -> Icons.Default.FindInPage
     ToolRegistry.LIST_FILES -> Icons.Default.ListAlt
     ToolRegistry.ZIP_PROJECT -> Icons.Default.FolderZip
     ToolRegistry.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
@@ -84,6 +95,16 @@ private fun labelFor(toolName: String, status: ToolStatus) = when (toolName) {
         ToolStatus.RUNNING -> "Writing"
         ToolStatus.DONE -> "Wrote"
         ToolStatus.ERROR -> "Write failed"
+    }
+    ToolRegistry.PATCH_FILE -> when (status) {
+        ToolStatus.RUNNING -> "Patching"
+        ToolStatus.DONE -> "Patched"
+        ToolStatus.ERROR -> "Patch failed"
+    }
+    ToolRegistry.SEARCH_IN_FILES -> when (status) {
+        ToolStatus.RUNNING -> "Searching"
+        ToolStatus.DONE -> "Searched"
+        ToolStatus.ERROR -> "Search failed"
     }
     ToolRegistry.LIST_FILES -> if (status == ToolStatus.RUNNING) "Scanning" else "Scanned"
     ToolRegistry.ZIP_PROJECT -> if (status == ToolStatus.RUNNING) "Zipping" else "Zipped"
@@ -122,8 +143,10 @@ fun ActionCard(
         ToolStatus.ERROR -> ErrorRed
     }
 
-    val isWriteTool = chip.toolName == ToolRegistry.WRITE_FILE
-    val isCodeCapable = isWriteTool || chip.toolName == ToolRegistry.READ_FILE
+    val isWriteLikeTool = chip.toolName == ToolRegistry.WRITE_FILE || chip.toolName == ToolRegistry.PATCH_FILE
+    val isCodeCapable = isWriteLikeTool ||
+        chip.toolName == ToolRegistry.READ_FILE ||
+        chip.toolName == ToolRegistry.SEARCH_IN_FILES
     val hasPreviewCode = !chip.codePreview.isNullOrBlank()
     val canExpand = onExpand != null && isCodeCapable && (!chip.path.isNullOrBlank() || hasPreviewCode)
 
@@ -137,14 +160,18 @@ fun ActionCard(
         border = BorderStroke(
             width = 1.dp,
             color = if (chip.status == ToolStatus.RUNNING) {
-                accentColor.copy(alpha = 0.45f)
+                accentColor.copy(alpha = 0.5f)
             } else {
                 MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
             }
         ),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+        ) {
             // Header row
             Row(
                 modifier = Modifier
@@ -190,7 +217,7 @@ fun ActionCard(
                     }
                 }
 
-                if (lineCount != null && lineCount > 0 && isWriteTool) {
+                if (lineCount != null && lineCount > 0 && isWriteLikeTool) {
                     Surface(
                         color = MaterialTheme.colorScheme.background.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(6.dp),
@@ -255,8 +282,16 @@ fun ActionCard(
                 }
             }
 
-            // Live cloud preview while writing OR compact finished snippet for write_file
-            AnimatedVisibility(visible = isWriteTool && hasPreviewCode) {
+            if (chip.status == ToolStatus.RUNNING) {
+                RunningShimmerBar(color = accentColor)
+            }
+
+            // Live cloud preview while writing/patching OR compact finished snippet
+            AnimatedVisibility(
+                visible = isWriteLikeTool && hasPreviewCode,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+            ) {
                 val previewText = chip.codePreview.orEmpty()
                 val previewBg = MaterialTheme.colorScheme.background
                 val verticalScroll = rememberScrollState()
@@ -362,6 +397,29 @@ fun ActionCard(
             }
         }
     }
+}
+
+@Composable
+private fun RunningShimmerBar(color: Color) {
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val shift by transition.animateFloat(
+        initialValue = -0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing), RepeatMode.Restart),
+        label = "shimmer_shift"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color.Transparent, color.copy(alpha = 0.85f), Color.Transparent),
+                    start = Offset(shift * 400f - 180f, 0f),
+                    end = Offset(shift * 400f + 180f, 0f)
+                )
+            )
+    )
 }
 
 @Composable

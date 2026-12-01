@@ -89,6 +89,10 @@ data class AppUiState(
     val sessionId: String = UUID.randomUUID().toString(),
     val messages: List<UiChatMessage> = emptyList(),
     val isAgentRunning: Boolean = false,
+    val agentStep: Int = 0,
+    val agentMaxSteps: Int = MAX_AGENT_ROUNDS,
+    val agentFilesTouched: Int = 0,
+    val agentStartedAtMs: Long = 0L,
     val statusLabel: String = "Idle",
     val error: String? = null,
 
@@ -499,8 +503,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val expandedPrompt = expandMentions(prompt, engine)
             if (apiMessages.isEmpty()) {
                 val settings = _state.value.settings
+                val snapshot = runCatching {
+                    engine.listFilesAsText("").lineSequence().take(80).joinToString("\n")
+                }.getOrNull()?.takeIf { it.isNotBlank() && it != "(empty)" }
                 val baseSystem = ToolRegistry.systemPrompt(
-                    settings?.capabilities ?: CapabilityFlags(), project.source
+                    flags = settings?.capabilities ?: CapabilityFlags(),
+                    projectSource = project.source,
+                    projectTreeSnapshot = snapshot
                 )
                 val fullSystem = if (settings?.deepThinkEnabled == true) {
                     "$baseSystem\n\nWhen tackling non-trivial tasks, reason carefully step by step inside <think>...</think> tags before giving your final answer or writing files."
@@ -772,7 +781,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runAgentLoop(engine: WorkspaceEngine, providerProfile: ProviderProfile) {
         val settings = _state.value.settings ?: return
         val client = AiClient(providerProfile.toConfig())
-        _state.update { it.copy(isAgentRunning = true, statusLabel = "Thinking…") }
+        val runStartedAt = System.currentTimeMillis()
+        var filesTouchedCount = 0
+        _state.update {
+            it.copy(
+                isAgentRunning = true,
+                agentStep = 1,
+                agentMaxSteps = MAX_AGENT_ROUNDS,
+                agentFilesTouched = 0,
+                agentStartedAtMs = runStartedAt,
+                statusLabel = "Thinking…"
+            )
+        }
 
         try {
             var round = 0
@@ -781,6 +801,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var anyWriteToolExecuted = false
             while (round < MAX_AGENT_ROUNDS) {
                 round++
+                _state.update { it.copy(agentStep = round) }
                 val assistant = UiChatMessage(
                     role = "assistant",
                     isStreaming = true,
@@ -843,11 +864,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                     val liveChips = calls.entries.sortedBy { it.key }.map { (_, c) ->
                                         val argsStr = c.arguments.toString()
                                         val toolName = c.name.ifBlank { "unknown_tool" }
-                                        val path = extractPartialJsonString(argsStr, "path")
-                                            ?: extractPartialJsonString(argsStr, "archiveName")
-                                        val liveCode = if (toolName == ToolRegistry.WRITE_FILE) {
-                                            extractPartialJsonString(argsStr, "content")
-                                        } else null
+                                        val path = when (toolName) {
+                                            ToolRegistry.MOVE_FILE -> {
+                                                val from = extractPartialJsonString(argsStr, "fromPath")
+                                                val to = extractPartialJsonString(argsStr, "toPath")
+                                                if (!from.isNullOrBlank() && !to.isNullOrBlank()) "$from → $to" else from ?: to
+                                            }
+                                            ToolRegistry.SEARCH_IN_FILES -> extractPartialJsonString(argsStr, "query")
+                                            else -> extractPartialJsonString(argsStr, "path")
+                                                ?: extractPartialJsonString(argsStr, "archiveName")
+                                        }
+                                        val liveCode = when (toolName) {
+                                            ToolRegistry.WRITE_FILE -> extractPartialJsonString(argsStr, "content")
+                                            ToolRegistry.PATCH_FILE -> extractPartialJsonString(argsStr, "replace")
+                                            else -> null
+                                        }
                                         val lineCount = liveCode?.let { countLines(it) }
                                         ToolChip(
                                             toolName = toolName,
@@ -860,12 +891,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                     msg.copy(toolChips = liveChips)
                                 }
                                 val activeTool = calls.entries.lastOrNull()?.value
+                                val activeArgs = activeTool?.arguments?.toString().orEmpty()
                                 val statusText = when (activeTool?.name) {
                                     ToolRegistry.WRITE_FILE -> {
-                                        val p = extractPartialJsonString(activeTool.arguments.toString(), "path")
+                                        val p = extractPartialJsonString(activeArgs, "path")
                                         if (!p.isNullOrBlank()) "Writing $p…" else "Writing file…"
                                     }
-                                    ToolRegistry.READ_FILE -> "Reading file…"
+                                    ToolRegistry.PATCH_FILE -> {
+                                        val p = extractPartialJsonString(activeArgs, "path")
+                                        if (!p.isNullOrBlank()) "Patching $p…" else "Patching file…"
+                                    }
+                                    ToolRegistry.SEARCH_IN_FILES -> {
+                                        val q = extractPartialJsonString(activeArgs, "query")
+                                        if (!q.isNullOrBlank()) "Searching \"$q\"…" else "Searching files…"
+                                    }
+                                    ToolRegistry.MOVE_FILE -> "Moving file…"
+                                    ToolRegistry.DELETE_FILE -> "Removing file…"
+                                    ToolRegistry.READ_FILE -> {
+                                        val p = extractPartialJsonString(activeArgs, "path")
+                                        if (!p.isNullOrBlank()) "Reading $p…" else "Reading file…"
+                                    }
                                     ToolRegistry.LIST_FILES -> "Scanning workspace…"
                                     ToolRegistry.ZIP_PROJECT -> "Packaging ZIP…"
                                     else -> "Running…"
@@ -1002,10 +1047,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
                 toolCalls.forEachIndexed { position, call ->
                     when (call.function.name) {
-                        ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES -> anyReadToolExecuted = true
-                        ToolRegistry.WRITE_FILE -> anyWriteToolExecuted = true
+                        ToolRegistry.READ_FILE, ToolRegistry.LIST_FILES, ToolRegistry.SEARCH_IN_FILES -> anyReadToolExecuted = true
+                        ToolRegistry.WRITE_FILE, ToolRegistry.PATCH_FILE -> anyWriteToolExecuted = true
                     }
                     val exec = executeTool(engine, call, settings.capabilities)
+                    if (!exec.result.startsWith("Error") && call.function.name in setOf(
+                            ToolRegistry.WRITE_FILE, ToolRegistry.PATCH_FILE, ToolRegistry.MOVE_FILE, ToolRegistry.DELETE_FILE
+                        )
+                    ) {
+                        filesTouchedCount++
+                        _state.update { it.copy(agentFilesTouched = filesTouchedCount) }
+                    }
                     apiMessages.add(
                         ChatMessage(
                             role = "tool",
@@ -1053,6 +1105,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (_state.value.statusLabel.startsWith("Running") ||
                 _state.value.statusLabel == "Thinking…" ||
                 _state.value.statusLabel.startsWith("Writing") ||
+                _state.value.statusLabel.startsWith("Patching") ||
+                _state.value.statusLabel.startsWith("Searching") ||
+                _state.value.statusLabel.startsWith("Moving") ||
+                _state.value.statusLabel.startsWith("Removing") ||
                 _state.value.statusLabel.startsWith("Reading") ||
                 _state.value.statusLabel.startsWith("Scanning") ||
                 _state.value.statusLabel.startsWith("Packaging")
@@ -1083,6 +1139,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val result = engine.writeFile(path, content)
                     _state.update { it.copy(highlightedPath = path) }
                     ToolExecOutcome(result, content)
+                }
+                ToolRegistry.PATCH_FILE -> {
+                    if (!flags.fileReadWriteEnabled) return ToolExecOutcome("Error: file access is disabled in Settings capability toggles")
+                    val path = args?.optString("path").orEmpty()
+                    val search = args?.optString("search").orEmpty()
+                    val replace = args?.optString("replace").orEmpty()
+                    val result = engine.patchFile(path, search, replace)
+                    val updated = runCatching { engine.readFile(path) }.getOrNull()
+                    _state.update { it.copy(highlightedPath = path) }
+                    ToolExecOutcome(result, updated ?: replace)
+                }
+                ToolRegistry.SEARCH_IN_FILES -> {
+                    val query = args?.optString("query").orEmpty()
+                    val path = args?.optString("path").orEmpty()
+                    val result = engine.searchInFiles(query, path)
+                    ToolExecOutcome(result, result)
+                }
+                ToolRegistry.MOVE_FILE -> {
+                    if (!flags.fileReadWriteEnabled) return ToolExecOutcome("Error: file access is disabled in Settings capability toggles")
+                    val fromPath = args?.optString("fromPath").orEmpty().trim()
+                    val toPath = args?.optString("toPath").orEmpty().trim()
+                    val result = engine.moveFile(fromPath, toPath)
+                    _state.update { it.copy(highlightedPath = toPath) }
+                    ToolExecOutcome(result)
+                }
+                ToolRegistry.DELETE_FILE -> {
+                    if (!flags.fileReadWriteEnabled) return ToolExecOutcome("Error: file access is disabled in Settings capability toggles")
+                    val path = args?.optString("path").orEmpty()
+                    ToolExecOutcome(engine.deleteFile(path))
                 }
                 ToolRegistry.LIST_FILES -> ToolExecOutcome(engine.listFilesAsText(args?.optString("path").orEmpty()))
                 ToolRegistry.ZIP_PROJECT -> {

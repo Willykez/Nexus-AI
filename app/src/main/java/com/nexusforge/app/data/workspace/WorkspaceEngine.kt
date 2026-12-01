@@ -26,6 +26,14 @@ interface WorkspaceEngine {
 
     suspend fun renameFile(path: String, newName: String): String
 
+    suspend fun moveFile(fromPath: String, toPath: String): String
+
+    /** Case-insensitive text search across files, returning formatted "path:line: snippet" matches. */
+    suspend fun searchInFiles(query: String, path: String = "", maxResults: Int = 50): String
+
+    /** Replaces the first exact occurrence of [search] with [replace] in [path]. */
+    suspend fun patchFile(path: String, search: String, replace: String): String
+
     /** Text tree listing, used as the tool result fed back to the model. */
     suspend fun listFilesAsText(path: String = ""): String
 

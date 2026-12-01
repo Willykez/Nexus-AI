@@ -6,8 +6,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -18,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -83,6 +99,7 @@ import com.nexusforge.app.ui.screens.OrganizerScreen
 import com.nexusforge.app.ui.screens.SettingsScreen
 import com.nexusforge.app.ui.screens.WorkspaceScreen
 import com.nexusforge.app.ui.theme.NexusForgeTheme
+import com.nexusforge.app.ui.theme.SuccessGreen
 import com.nexusforge.app.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 
@@ -97,10 +114,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // True edge-to-edge: content (and TopAppBar/NavigationBar's own background) draws under
-        // the system bars instead of the window auto-resizing around a separate black status-bar
-        // strip. This is also what makes Modifier.imePadding() below do real work.
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsState()
             val useDarkTheme = when (state.settings?.themeMode ?: ThemeMode.SYSTEM) {
@@ -238,6 +252,43 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                AnimatedVisibility(
+                                    visible = state.isAgentRunning || state.organizerRunning,
+                                    enter = scaleIn(tween(180)) + fadeIn(tween(180)),
+                                    exit = scaleOut(tween(140)) + fadeOut(tween(140))
+                                ) {
+                                    val pulse = rememberInfiniteTransition(label = "topbar_pulse")
+                                    val dotAlpha by pulse.animateFloat(
+                                        initialValue = 0.35f,
+                                        targetValue = 1f,
+                                        animationSpec = infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse),
+                                        label = "topbar_dot"
+                                    )
+                                    Surface(
+                                        color = SuccessGreen.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(20.dp),
+                                        border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Surface(
+                                                color = SuccessGreen.copy(alpha = dotAlpha),
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(6.dp)
+                                            ) {}
+                                            Text(
+                                                text = "Live",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SuccessGreen
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         },
                         navigationIcon = {
@@ -367,8 +418,16 @@ private fun NexusForgeApp(viewModel: AppViewModel) {
                         }
                     }
                 } else {
-                    Row(Modifier.fillMaxSize()) {
-                        when (state.currentTab) {
+                    AnimatedContent(
+                        targetState = state.currentTab,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 32 }) togetherWith
+                                fadeOut(tween(140))
+                        },
+                        label = "main_tab_transition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { activeTab ->
+                        when (activeTab) {
                             AppTab.CHAT -> ChatScreen(
                                 state = state,
                                 onSend = viewModel::sendMessage,

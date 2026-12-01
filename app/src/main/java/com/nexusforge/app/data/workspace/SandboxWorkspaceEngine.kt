@@ -91,6 +91,72 @@ class SandboxWorkspaceEngine(context: Context, projectId: String) : WorkspaceEng
         "Renamed $path to $newName"
     }
 
+    override suspend fun moveFile(fromPath: String, toPath: String): String = withContext(Dispatchers.IO) {
+        val src = safe(fromPath)
+        if (!src.exists()) throw WorkspaceEngine.WorkspaceException("Source not found: $fromPath")
+        val dst = safe(toPath)
+        if (dst.exists()) throw WorkspaceEngine.WorkspaceException("Destination already exists: $toPath")
+        dst.parentFile?.mkdirs()
+        if (!src.renameTo(dst)) {
+            if (src.isDirectory) {
+                src.copyRecursively(dst, overwrite = false)
+                src.deleteRecursively()
+            } else {
+                src.copyTo(dst, overwrite = false)
+                src.delete()
+            }
+        }
+        "Moved $fromPath to $toPath"
+    }
+
+    override suspend fun searchInFiles(query: String, path: String, maxResults: Int): String =
+        withContext(Dispatchers.IO) {
+            val needle = query.trim()
+            require(needle.isNotBlank()) { "Search query cannot be empty" }
+            val dir = safe(path, allowRoot = true)
+            if (!dir.exists()) throw WorkspaceEngine.WorkspaceException("Path not found: $path")
+            val skipDirs = setOf(".git", "build", ".gradle", "node_modules", ".idea")
+            val binaryExt = setOf("png", "jpg", "jpeg", "webp", "gif", "zip", "jar", "aar", "apk", "so", "ttf", "otf", "pdf")
+            val matches = mutableListOf<String>()
+            val files = if (dir.isFile) sequenceOf(dir) else {
+                dir.walkTopDown()
+                    .onEnter { d -> d.name !in skipDirs }
+                    .filter { it.isFile && it.length() <= 512_000L && it.extension.lowercase() !in binaryExt }
+            }
+            for (file in files) {
+                val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
+                val lines = runCatching { file.readLines(StandardCharsets.UTF_8) }.getOrNull() ?: continue
+                lines.forEachIndexed { idx, line ->
+                    if (line.contains(needle, ignoreCase = true)) {
+                        matches += "$rel:${idx + 1}: ${line.trim().take(160)}"
+                        if (matches.size >= maxResults) return@withContext matches.joinToString("\n") + "\n…(truncated at $maxResults matches)"
+                    }
+                }
+            }
+            matches.joinToString("\n").ifBlank { "No matches for \"$needle\"" }
+        }
+
+    override suspend fun patchFile(path: String, search: String, replace: String): String =
+        withContext(Dispatchers.IO) {
+            require(search.isNotEmpty()) { "Search block cannot be empty" }
+            val current = readFile(path)
+            val normalizedCurrent = current.replace("\r\n", "\n")
+            val normalizedSearch = search.replace("\r\n", "\n")
+            val firstIdx = normalizedCurrent.indexOf(normalizedSearch)
+            if (firstIdx < 0) {
+                throw WorkspaceEngine.WorkspaceException("Search block not found in $path. Read the file first and match exact lines.")
+            }
+            val secondIdx = normalizedCurrent.indexOf(normalizedSearch, firstIdx + normalizedSearch.length)
+            if (secondIdx >= 0) {
+                throw WorkspaceEngine.WorkspaceException("Search block matched multiple locations in $path — include more surrounding context.")
+            }
+            val updated = normalizedCurrent.substring(0, firstIdx) +
+                replace.replace("\r\n", "\n") +
+                normalizedCurrent.substring(firstIdx + normalizedSearch.length)
+            writeFile(path, updated)
+            "Patched $path (${updated.count { it == '\n' } + 1} lines)"
+        }
+
     override suspend fun listFilesAsText(path: String): String = withContext(Dispatchers.IO) {
         val dir = safe(path, allowRoot = true)
         if (!dir.isDirectory) throw WorkspaceEngine.WorkspaceException("Not a directory: $path")

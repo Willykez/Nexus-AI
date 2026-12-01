@@ -1,11 +1,20 @@
 package com.nexusforge.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,8 +38,8 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Person
@@ -54,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -82,7 +92,8 @@ private val MENTION_REGEX = Regex("@([\\w\\-./]+)")
 fun UserChatBubble(
     message: UiChatMessage,
     onExpandCode: (language: String?, code: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onReusePrompt: ((String) -> Unit)? = null
 ) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
@@ -168,19 +179,38 @@ fun UserChatBubble(
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(message.text))
-                                copied = true
-                            },
-                            modifier = Modifier.size(24.dp).testTag("user_copy_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                contentDescription = if (copied) "Copied prompt" else "Copy prompt",
-                                tint = if (copied) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            if (onReusePrompt != null) {
+                                IconButton(
+                                    onClick = { onReusePrompt(message.text) },
+                                    modifier = Modifier.size(26.dp).testTag("user_reuse_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Reuse prompt in input",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    copied = true
+                                },
+                                modifier = Modifier.size(26.dp).testTag("user_copy_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                    contentDescription = if (copied) "Copied prompt" else "Copy prompt",
+                                    tint = if (copied) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
 
@@ -273,7 +303,11 @@ fun AgentTurnBubble(
     val modelLabel = steps.firstNotNullOfOrNull { it.modelLabel } ?: activeModelFallback
     val writtenFilesCount = remember(steps) {
         steps.flatMap { it.toolChips }
-            .count { it.toolName == ToolRegistry.WRITE_FILE && it.status == ToolStatus.DONE }
+            .count {
+                (it.toolName == ToolRegistry.WRITE_FILE ||
+                    it.toolName == ToolRegistry.PATCH_FILE ||
+                    it.toolName == ToolRegistry.MOVE_FILE) && it.status == ToolStatus.DONE
+            }
     }
     val hasRunningTool = steps.any { msg -> msg.toolChips.any { it.status == ToolStatus.RUNNING } }
     val fullCopyableText = remember(steps) {
@@ -285,11 +319,16 @@ fun AgentTurnBubble(
         formatTime(steps.lastOrNull()?.timestamp ?: System.currentTimeMillis())
     }
 
-    val borderColor = when {
-        isStreamingTurn -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+    val targetBorderColor = when {
+        isStreamingTurn -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
         hasError -> ErrorRed.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.outline
     }
+    val borderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = tween(220),
+        label = "turn_border"
+    )
 
     val receiverShape = RoundedCornerShape(
         topStart = 4.dp,
@@ -307,6 +346,7 @@ fun AgentTurnBubble(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -667,6 +707,11 @@ private fun ThoughtProcessCard(
     isActivelyThinking: Boolean
 ) {
     var expanded by remember(isActivelyThinking) { mutableStateOf(isActivelyThinking) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "thought_chevron"
+    )
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -678,7 +723,11 @@ private fun ThoughtProcessCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -705,14 +754,20 @@ private fun ThoughtProcessCard(
                     TypingDots(dotSize = 4.dp)
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    imageVector = Icons.Default.ExpandMore,
                     contentDescription = if (expanded) "Collapse thoughts" else "Expand thoughts",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
                 )
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+            ) {
                 Text(
                     text = thinkingText,
                     style = MaterialTheme.typography.bodySmall,
