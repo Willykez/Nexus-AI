@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexusforge.app.data.SettingsStore
 import com.nexusforge.app.data.ToolChip
+import com.nexusforge.app.data.ToolStatus
 import com.nexusforge.app.data.UiChatMessage
 import com.nexusforge.app.data.organizer.LogLine
 import com.nexusforge.app.data.workspace.IssueSeverity
@@ -87,7 +88,9 @@ import com.nexusforge.app.ui.components.CodeViewerDialog
 import com.nexusforge.app.ui.components.CodeViewerPayload
 import com.nexusforge.app.ui.components.ProjectTypeIconBadge
 import com.nexusforge.app.ui.components.ProjectTypePill
+import com.nexusforge.app.ui.components.ReadFilesGroupCard
 import com.nexusforge.app.ui.components.ThinkingIndicator
+import com.nexusforge.app.ui.components.isReadInspectionTool
 import com.nexusforge.app.ui.markdown.MarkdownText
 import com.nexusforge.app.ui.theme.AccentAmber
 import com.nexusforge.app.ui.theme.AccentForge
@@ -943,12 +946,37 @@ private fun OrganizerAgentStepCard(
                     )
                 }
                 if (message.toolChips.isNotEmpty()) {
+                    val groupedRuns = remember(message.toolChips) {
+                        val runs = mutableListOf<List<ToolChip>>()
+                        for (chip in message.toolChips) {
+                            val lastRun = runs.lastOrNull()
+                            if (lastRun != null && isReadInspectionTool(lastRun.first().toolName) && isReadInspectionTool(chip.toolName)) {
+                                runs[runs.lastIndex] = lastRun + chip
+                            } else {
+                                runs.add(listOf(chip))
+                            }
+                        }
+                        runs
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        message.toolChips.forEach { chip ->
-                            ActionCard(
-                                chip = chip,
-                                onExpand = onExpandChip
-                            )
+                        groupedRuns.forEachIndexed { idx, run ->
+                            if (isReadInspectionTool(run.first().toolName)) {
+                                val isReadingNow = run.any { it.status == ToolStatus.RUNNING } ||
+                                    (message.isStreaming && idx == groupedRuns.lastIndex)
+                                ReadFilesGroupCard(
+                                    chips = run,
+                                    isActivelyReading = isReadingNow,
+                                    groupKey = "org_read_${message.id}_$idx",
+                                    onExpand = onExpandChip
+                                )
+                            } else {
+                                run.forEach { chip ->
+                                    ActionCard(
+                                        chip = chip,
+                                        onExpand = onExpandChip
+                                    )
+                                }
+                            }
                         }
                     }
                 }

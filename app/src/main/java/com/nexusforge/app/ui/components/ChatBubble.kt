@@ -454,42 +454,39 @@ fun AgentTurnBubble(
                 }
             }
 
-            // Steps inside this agent turn — tight spacing, collapsible Thought Process, no duplicate copy buttons
+            // Steps inside this agent turn — tight spacing, collapsible Thought Process & Read Files groups
+            val turnBlocks = remember(steps) { buildTurnBlocks(steps) }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                for (step in steps) {
-                    val parsed = remember(step.text, step.reasoningText) {
-                        splitThinkAndAnswer(step.text, step.reasoningText)
-                    }
-
-                    if (parsed.thinking.isNotBlank()) {
-                        ThoughtProcessCard(
-                            thinkingText = parsed.thinking,
-                            isActivelyThinking = step.isStreaming && parsed.answer.isBlank() && step.toolChips.isEmpty()
+                turnBlocks.forEachIndexed { idx, block ->
+                    when (block) {
+                        is TurnBlock.Thought -> ThoughtProcessCard(
+                            thinkingText = block.text,
+                            isActivelyThinking = block.isActivelyThinking,
+                            thoughtKey = block.key
                         )
-                    }
-
-                    if (parsed.answer.isNotBlank()) {
-                        MarkdownText(
-                            raw = parsed.answer,
-                            isStreaming = step.isStreaming,
+                        is TurnBlock.Answer -> MarkdownText(
+                            raw = block.text,
+                            isStreaming = block.isStreaming,
                             onExpandCode = onExpandCode
                         )
-                    } else if (step.isStreaming && step.toolChips.isEmpty() && parsed.thinking.isBlank()) {
-                        ThinkingIndicator()
-                    }
-
-                    if (step.toolChips.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (chip in step.toolChips) {
-                                ActionCard(
-                                    chip = chip,
-                                    onExpand = onExpandToolChip
-                                )
-                            }
+                        is TurnBlock.ThinkingLoader -> ThinkingIndicator()
+                        is TurnBlock.ReadGroup -> {
+                            val isActivelyReading = block.chips.any { it.status == ToolStatus.RUNNING } ||
+                                (isStreamingTurn && turnBlocks.drop(idx + 1).all { it is TurnBlock.ThinkingLoader })
+                            ReadFilesGroupCard(
+                                chips = block.chips,
+                                isActivelyReading = isActivelyReading,
+                                groupKey = block.key,
+                                onExpand = onExpandToolChip
+                            )
                         }
+                        is TurnBlock.SingleAction -> ActionCard(
+                            chip = block.chip,
+                            onExpand = onExpandToolChip
+                        )
                     }
                 }
             }
@@ -701,12 +698,75 @@ private fun splitThinkAndAnswer(rawText: String, externalReasoning: String): Par
     )
 }
 
+private sealed interface TurnBlock {
+    data class Thought(val key: String, val text: String, val isActivelyThinking: Boolean) : TurnBlock
+    data class Answer(val key: String, val text: String, val isStreaming: Boolean) : TurnBlock
+    data class ThinkingLoader(val key: String) : TurnBlock
+    data class ReadGroup(val key: String, val chips: List<ToolChip>) : TurnBlock
+    data class SingleAction(val key: String, val chip: ToolChip) : TurnBlock
+}
+
+private fun buildTurnBlocks(steps: List<UiChatMessage>): List<TurnBlock> {
+    val blocks = mutableListOf<TurnBlock>()
+    for (step in steps) {
+        val parsed = splitThinkAndAnswer(step.text, step.reasoningText)
+
+        if (parsed.thinking.isNotBlank()) {
+            blocks.add(
+                TurnBlock.Thought(
+                    key = "thought_${step.id}",
+                    text = parsed.thinking,
+                    isActivelyThinking = step.isStreaming && parsed.answer.isBlank() && step.toolChips.isEmpty()
+                )
+            )
+        }
+
+        if (parsed.answer.isNotBlank()) {
+            blocks.add(
+                TurnBlock.Answer(
+                    key = "ans_${step.id}",
+                    text = parsed.answer,
+                    isStreaming = step.isStreaming
+                )
+            )
+        } else if (step.isStreaming && step.toolChips.isEmpty() && parsed.thinking.isBlank()) {
+            blocks.add(TurnBlock.ThinkingLoader(key = "loader_${step.id}"))
+        }
+
+        step.toolChips.forEachIndexed { chipIdx, chip ->
+            if (isReadInspectionTool(chip.toolName)) {
+                val last = blocks.lastOrNull()
+                if (last is TurnBlock.ReadGroup) {
+                    blocks[blocks.lastIndex] = last.copy(chips = last.chips + chip)
+                } else {
+                    blocks.add(TurnBlock.ReadGroup(key = "read_${step.id}_$chipIdx", chips = listOf(chip)))
+                }
+            } else {
+                blocks.add(TurnBlock.SingleAction(key = "act_${step.id}_$chipIdx", chip = chip))
+            }
+        }
+    }
+    return blocks
+}
+
 @Composable
 private fun ThoughtProcessCard(
     thinkingText: String,
-    isActivelyThinking: Boolean
+    isActivelyThinking: Boolean,
+    thoughtKey: String
 ) {
-    var expanded by remember(isActivelyThinking) { mutableStateOf(isActivelyThinking) }
+    var expanded by remember(thoughtKey) { mutableStateOf(isActivelyThinking) }
+    var manuallyHiddenWhileThinking by remember(thoughtKey) { mutableStateOf(false) }
+
+    LaunchedEffect(isActivelyThinking) {
+        if (isActivelyThinking) {
+            if (!manuallyHiddenWhileThinking) expanded = true
+        } else {
+            expanded = false
+            manuallyHiddenWhileThinking = false
+        }
+    }
+
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -731,7 +791,13 @@ private fun ThoughtProcessCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable {
+                        val next = !expanded
+                        expanded = next
+                        if (isActivelyThinking) {
+                            manuallyHiddenWhileThinking = !next
+                        }
+                    }
                     .testTag("thought_process_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)

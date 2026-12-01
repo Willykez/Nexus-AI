@@ -6,6 +6,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.ListAlt
@@ -62,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -119,6 +122,222 @@ private fun labelFor(toolName: String, status: ToolStatus) = when (toolName) {
         ToolStatus.ERROR -> "Remove failed"
     }
     else -> toolName
+}
+
+fun isReadInspectionTool(toolName: String): Boolean =
+    toolName == ToolRegistry.READ_FILE ||
+        toolName == ToolRegistry.LIST_FILES ||
+        toolName == ToolRegistry.SEARCH_IN_FILES
+
+@Composable
+fun ReadFilesGroupCard(
+    chips: List<ToolChip>,
+    isActivelyReading: Boolean,
+    groupKey: String,
+    modifier: Modifier = Modifier,
+    onExpand: ((ToolChip) -> Unit)? = null
+) {
+    if (chips.isEmpty()) return
+
+    var expanded by remember(groupKey) { mutableStateOf(isActivelyReading) }
+    var manuallyHiddenWhileReading by remember(groupKey) { mutableStateOf(false) }
+
+    LaunchedEffect(isActivelyReading) {
+        if (isActivelyReading) {
+            if (!manuallyHiddenWhileReading) {
+                expanded = true
+            }
+        } else {
+            expanded = false
+            manuallyHiddenWhileReading = false
+        }
+    }
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "read_group_chevron"
+    )
+
+    val hasRunning = chips.any { it.status == ToolStatus.RUNNING }
+    val hasError = chips.any { it.status == ToolStatus.ERROR }
+    val doneCount = chips.count { it.status == ToolStatus.DONE }
+    val accentColor = when {
+        hasRunning -> MaterialTheme.colorScheme.primary
+        hasError -> ErrorRed
+        else -> SuccessGreen
+    }
+
+    val summaryLabel = remember(chips, isActivelyReading) {
+        val activeFile = chips.lastOrNull { it.status == ToolStatus.RUNNING }
+        if (isActivelyReading && activeFile != null) {
+            val target = activeFile.path?.substringAfterLast('/')
+            when (activeFile.toolName) {
+                ToolRegistry.SEARCH_IN_FILES -> if (target != null) "Searching \"$target\"…" else "Searching files…"
+                ToolRegistry.LIST_FILES -> "Scanning project files…"
+                else -> if (target != null) "Reading $target…" else "Reading files…"
+            }
+        } else if (chips.size == 1) {
+            val only = chips.first()
+            val name = only.path?.substringAfterLast('/')
+            when (only.toolName) {
+                ToolRegistry.LIST_FILES -> if (name.isNullOrBlank()) "Scanned project files" else "Scanned $name"
+                ToolRegistry.SEARCH_IN_FILES -> if (name.isNullOrBlank()) "Searched files" else "Searched \"$name\""
+                else -> if (name.isNullOrBlank()) "Read 1 file" else "Read $name"
+            }
+        } else {
+            val reads = chips.count { it.toolName == ToolRegistry.READ_FILE }
+            val scans = chips.count { it.toolName == ToolRegistry.LIST_FILES }
+            val searches = chips.count { it.toolName == ToolRegistry.SEARCH_IN_FILES }
+            val parts = buildList {
+                if (reads > 0) add("Read $reads ${if (reads == 1) "file" else "files"}")
+                if (scans > 0) add("$scans ${if (scans == 1) "scan" else "scans"}")
+                if (searches > 0) add("$searches ${if (searches == 1) "search" else "searches"}")
+            }
+            if (isActivelyReading) {
+                "${parts.joinToString(" · ")}…"
+            } else {
+                parts.joinToString(" · ")
+            }
+        }
+    }
+
+    val headerIcon = when {
+        chips.all { it.toolName == ToolRegistry.SEARCH_IN_FILES } -> Icons.Default.FindInPage
+        chips.all { it.toolName == ToolRegistry.LIST_FILES } -> Icons.Default.ListAlt
+        else -> Icons.Default.Description
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                hasRunning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                hasError -> ErrorRed.copy(alpha = 0.4f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            }
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val next = !expanded
+                        expanded = next
+                        if (isActivelyReading) {
+                            manuallyHiddenWhileReading = !next
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("read_files_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = accentColor.copy(alpha = 0.14f),
+                    shape = CircleShape
+                ) {
+                    Icon(
+                        imageVector = headerIcon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.padding(5.dp).size(13.dp)
+                    )
+                }
+
+                Text(
+                    text = summaryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hasRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (chips.size > 1 || hasRunning) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = if (hasRunning) "$doneCount/${chips.size}" else "${chips.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (expanded) "Hide" else "Show",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                when {
+                    hasRunning -> SpinningDot(color = accentColor)
+                    hasError -> Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Some reads failed",
+                        tint = ErrorRed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    else -> Icon(
+                        Icons.Default.Check,
+                        contentDescription = "All read",
+                        tint = SuccessGreen,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Hide read files" else "Show read files",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
+            }
+
+            if (hasRunning) {
+                RunningShimmerBar(color = accentColor)
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (chip in chips) {
+                        ActionCard(
+                            chip = chip,
+                            onExpand = onExpand
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
